@@ -52,55 +52,12 @@ class _ServerPanelState extends State<ServerPanel> {
   }
 
   Future<void> _addManual() async {
-    final portCtrl = TextEditingController();
-    final nameCtrl = TextEditingController();
-    final result = await showDialog<bool>(
+    final result = await showDialog<({int port, String? name})>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Add Dev Server'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextField(
-              controller: portCtrl,
-              keyboardType: TextInputType.number,
-              autofocus: true,
-              decoration: const InputDecoration(
-                labelText: 'Port',
-                hintText: '3000',
-                border: OutlineInputBorder(),
-              ),
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: nameCtrl,
-              decoration: const InputDecoration(
-                labelText: 'Name (optional)',
-                hintText: 'My Server',
-                border: OutlineInputBorder(),
-              ),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Add'),
-          ),
-        ],
-      ),
+      builder: (_) => const _AddServerDialog(),
     );
-    // Read before disposing. `TextEditingController.text` throws once the
-    // controller is disposed, so this crashed every time a dev server was added.
-    final port = int.tryParse(portCtrl.text.trim());
-    final name = nameCtrl.text.trim();
-    portCtrl.dispose();
-    nameCtrl.dispose();
-
-    if (result == true && port != null && port > 0 && port < 65536) {
-      sl<ServerMonitor>().addServer(port, name: name.isEmpty ? null : name);
-    }
+    if (result == null) return;
+    sl<ServerMonitor>().addServer(result.port, name: result.name);
   }
 
   /// Dev servers are not ours to protect: whatever process listens on the
@@ -127,7 +84,7 @@ class _ServerPanelState extends State<ServerPanel> {
         ],
       ),
     );
-    if (confirmed != true) return;
+    if (confirmed != true || !context.mounted) return;
     nav.pop();
     nav.push(
       MaterialPageRoute(
@@ -395,6 +352,77 @@ class _ServerCard extends StatelessWidget {
           ],
         ),
       ),
+    );
+  }
+}
+
+class _AddServerDialog extends StatefulWidget {
+  const _AddServerDialog();
+
+  @override
+  State<_AddServerDialog> createState() => _AddServerDialogState();
+}
+
+class _AddServerDialogState extends State<_AddServerDialog> {
+  final _portCtrl = TextEditingController();
+  final _nameCtrl = TextEditingController();
+
+  @override
+  void dispose() {
+    _portCtrl.dispose();
+    _nameCtrl.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    final port = int.tryParse(_portCtrl.text.trim());
+    if (port == null || port <= 0 || port >= 65536) {
+      Navigator.pop(context);
+      return;
+    }
+    final name = _nameCtrl.text.trim();
+    Navigator.pop(context, (port: port, name: name.isEmpty ? null : name));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Add Dev Server'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          TextField(
+            controller: _portCtrl,
+            keyboardType: TextInputType.number,
+            autofocus: true,
+            decoration: const InputDecoration(
+              labelText: 'Port',
+              hintText: '3000',
+              border: OutlineInputBorder(),
+            ),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _nameCtrl,
+            decoration: const InputDecoration(
+              labelText: 'Name (optional)',
+              hintText: 'My Server',
+              border: OutlineInputBorder(),
+            ),
+            onSubmitted: (_) => _submit(),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: _submit,
+          child: const Text('Add'),
+        ),
+      ],
     );
   }
 }

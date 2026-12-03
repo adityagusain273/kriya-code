@@ -154,10 +154,12 @@ void activateExtensions(
 }
 
 Color _color(String hex) {
+  if (!hex.startsWith('#') || hex.length < 4) return const Color(0xFF000000);
   var value = hex.substring(1);
   if (value.length == 3) {
     value = value.split('').map((char) => '$char$char').join();
   }
   if (value.length == 6) value = 'ff$value';
-  return Color(int.parse(value, radix: 16));
+  final parsed = int.tryParse(value, radix: 16);
+  return Color(parsed ?? 0xFF000000);
 }
