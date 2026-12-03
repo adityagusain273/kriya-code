@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io' show Platform;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -26,44 +27,45 @@ Future<bool> showProPaywallSheet(BuildContext context) async {
 
 Future<bool?> showLicenseInputDialog(BuildContext context) async {
   final controller = TextEditingController();
-  return showDialog<bool>(
-    context: context,
-    builder: (dialogCtx) {
-      String? errorText;
-      return StatefulBuilder(
-        builder: (context, setState) {
-          return AlertDialog(
-            backgroundColor: const Color(0xFF161B22),
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(18),
-              side: const BorderSide(color: Color(0xFF30363D)),
-            ),
-            title: const Row(
-              children: [
-                Icon(Icons.key_rounded, color: Color(0xFF00E676), size: 22),
-                SizedBox(width: 8),
-                Text(
-                  'Enter License Key',
-                  style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold),
-                ),
-              ],
-            ),
-            content: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text(
-                  'Paste your Pro license key (starts with BCODE.) to activate offline:',
-                  style: TextStyle(color: Colors.white70, fontSize: 13, height: 1.4),
-                ),
-                const SizedBox(height: 14),
-                TextField(
-                  controller: controller,
-                  maxLines: 3,
-                  autofocus: true,
-                  style: const TextStyle(color: Colors.white, fontSize: 12, fontFamily: 'monospace'),
-                  decoration: InputDecoration(
-                    hintText: 'BCODE.payload.signature',
+  try {
+    return await showDialog<bool>(
+      context: context,
+      builder: (dialogCtx) {
+        String? errorText;
+        return StatefulBuilder(
+          builder: (context, setState) {
+            return AlertDialog(
+              backgroundColor: const Color(0xFF161B22),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(18),
+                side: const BorderSide(color: Color(0xFF30363D)),
+              ),
+              title: const Row(
+                children: [
+                  Icon(Icons.key_rounded, color: Color(0xFF00E676), size: 22),
+                  SizedBox(width: 8),
+                  Text(
+                    'Enter License Key',
+                    style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold),
+                  ),
+                ],
+              ),
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'Paste your Pro license key (starts with KRIYA. or BCODE.) to activate offline:',
+                    style: TextStyle(color: Colors.white70, fontSize: 13, height: 1.4),
+                  ),
+                  const SizedBox(height: 14),
+                  TextField(
+                    controller: controller,
+                    maxLines: 3,
+                    autofocus: true,
+                    style: const TextStyle(color: Colors.white, fontSize: 12, fontFamily: 'monospace'),
+                    decoration: InputDecoration(
+                      hintText: 'KRIYA.payload.signature',
                     hintStyle: const TextStyle(color: Colors.white30, fontSize: 11),
                     filled: true,
                     fillColor: const Color(0xFF0D1117),
@@ -126,7 +128,10 @@ Future<bool?> showLicenseInputDialog(BuildContext context) async {
         },
       );
     },
-  );
+    );
+  } finally {
+    controller.dispose();
+  }
 }
 
 Future<String> _getProActiveTitle() async {
@@ -145,7 +150,7 @@ Future<String> _getProActiveTitle() async {
     if (key != null && key.isNotEmpty) {
       final clean = key.replaceAll(RegExp(r'\s+'), '');
       final parts = clean.split('.');
-      if (parts.length == 3 && parts[0] == 'BCODE') {
+      if (parts.length == 3 && (parts[0] == 'KRIYA' || parts[0] == 'BCODE')) {
         final payloadBytes = base64Url.decode(base64.normalize(parts[1]));
         final payload = utf8.decode(payloadBytes);
         final components = payload.split(':');
@@ -168,11 +173,29 @@ class ProPaywallSheet extends StatefulWidget {
 
 class _ProPaywallSheetState extends State<ProPaywallSheet> {
   late final Future<String> _proTitleFuture;
+  Listenable? _entitlementListenable;
 
   @override
   void initState() {
     super.initState();
     _proTitleFuture = _getProActiveTitle();
+    if (sl.isRegistered<EntitlementService>()) {
+      final entitlements = sl<EntitlementService>();
+      if (entitlements is Listenable) {
+        _entitlementListenable = entitlements as Listenable;
+        _entitlementListenable!.addListener(_onEntitlementsChanged);
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _entitlementListenable?.removeListener(_onEntitlementsChanged);
+    super.dispose();
+  }
+
+  void _onEntitlementsChanged() {
+    if (mounted) setState(() {});
   }
 
   Future<void> _openPaymentModal(BuildContext context) async {
@@ -201,7 +224,7 @@ class _ProPaywallSheetState extends State<ProPaywallSheet> {
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
     final entitlements = sl.isRegistered<EntitlementService>() ? sl<EntitlementService>() : null;
-    final isAlreadyPro = entitlements?.isRuntimeUnlocked('') ?? false;
+    final isAlreadyPro = entitlements?.isPro ?? false;
 
     return Container(
       constraints: BoxConstraints(
@@ -371,32 +394,35 @@ class _ProPaywallSheetState extends State<ProPaywallSheet> {
                     );
                   },
                 ),
-                const SizedBox(height: 10),
-                OutlinedButton.icon(
-                  icon: const Icon(Icons.refresh_rounded, size: 16),
-                  label: const Text('Reset to Free Tier (For Testing)'),
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: Colors.white70,
-                    side: const BorderSide(color: Colors.white24),
-                    minimumSize: const Size.fromHeight(44),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(12),
+                if (kDebugMode) ...[
+                  const SizedBox(height: 10),
+                  OutlinedButton.icon(
+                    key: const ValueKey('reset_free_tier_btn'),
+                    icon: const Icon(Icons.refresh_rounded, size: 16),
+                    label: const Text('Reset to Free Tier (For Testing)'),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: Colors.white70,
+                      side: const BorderSide(color: Colors.white24),
+                      minimumSize: const Size.fromHeight(44),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
                     ),
+                    onPressed: () async {
+                      Haptics.light();
+                      await entitlements?.setProTier(false);
+                      if (context.mounted) {
+                        Navigator.of(context).pop(false);
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(
+                            content: Text('Switched back to Free Tier for testing.'),
+                            duration: Duration(seconds: 3),
+                          ),
+                        );
+                      }
+                    },
                   ),
-                  onPressed: () async {
-                    Haptics.light();
-                    await entitlements?.setProTier(false);
-                    if (context.mounted) {
-                      Navigator.of(context).pop(false);
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                          content: Text('Switched back to Free Tier for testing.'),
-                          duration: Duration(seconds: 3),
-                        ),
-                      );
-                    }
-                  },
-                ),
+                ],
               ] else ...[
                 FutureBuilder<String>(
                   future: DeviceIdProvider.getDeviceId(),
@@ -480,6 +506,7 @@ class _ProPaywallSheetState extends State<ProPaywallSheet> {
                 ),
                 const SizedBox(height: 10),
                 OutlinedButton.icon(
+                  key: const ValueKey('enter_license_btn'),
                   icon: const Icon(Icons.key_rounded, size: 18),
                   label: const Text('Enter License Key'),
                   style: OutlinedButton.styleFrom(
@@ -966,11 +993,9 @@ class _FeatureMatrix extends StatelessWidget {
               const SizedBox(height: 8),
               const _FeatureItem(text: '🚀 Unlimited GitHub Cloud Builds & 1-Tap APK Install'),
               const SizedBox(height: 8),
-              const _FeatureItem(text: '✨ Auto-Format on Save (Prettier, Clang-Format, Black)'),
+              const _FeatureItem(text: '🤖 Unlimited Kriya AI Coding Assistant Prompts'),
               const SizedBox(height: 8),
-              const _FeatureItem(text: '🌐 Local Wi-Fi Live Web Dev Server (Share with friends)'),
-              const SizedBox(height: 8),
-              const _FeatureItem(text: '⚡ Instant 1-Tap Compiler Downloads (No sponsor countdown)'),
+              const _FeatureItem(text: '⚡ Instant 1-Tap Compiler Downloads (No sponsor ads)'),
             ],
           ),
         ),
@@ -1024,26 +1049,26 @@ class _FeatureMatrix extends StatelessWidget {
               ),
               const SizedBox(height: 8),
               const _FeatureItem(
-                text: 'Offline Syntax Highlighting & Autocomplete',
+                text: 'Offline Syntax Highlighting, Formatting & Autocomplete',
                 icon: Icons.check_circle_outline_rounded,
                 iconColor: Color(0xFF4FC3F7),
               ),
               const SizedBox(height: 8),
               const _FeatureItem(
-                text: 'Local Code Execution & Terminal',
+                text: 'Local Code Execution, Terminal & Live Web Dev Server',
                 icon: Icons.check_circle_outline_rounded,
                 iconColor: Color(0xFF4FC3F7),
               ),
               const SizedBox(height: 8),
               const _FeatureItem(
-                text: '2 GitHub Cloud Builds per day',
+                text: '2 GitHub Cloud Builds & 3 AI Prompts per day (+ Ads for extra)',
                 icon: Icons.check_circle_outline_rounded,
                 iconColor: Color(0xFF4FC3F7),
               ),
               const SizedBox(height: 8),
               const _FeatureItem(
-                text: '5-Second Sponsor Break before runtime downloads',
-                icon: Icons.timer_outlined,
+                text: 'Short Sponsor Video before runtime downloads',
+                icon: Icons.ondemand_video_outlined,
                 iconColor: Colors.white54,
               ),
             ],

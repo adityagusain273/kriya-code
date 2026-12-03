@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math' show max;
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
@@ -49,16 +50,18 @@ class LicenseVerifier {
     0x65, 0x03, 0x04, 0x02, 0x01, 0x05, 0x00, 0x04, 0x20,
   ];
 
-  LicenseValidationResult validate(String keyString, {String? currentDeviceId}) {
+  /// Verifies the RSA-2048 PKCS#1 v1.5 SHA-256 signature of [keyString] and
+  /// returns its decoded UTF-8 payload, or `null` if verification fails.
+  String? verifySignedPayload(String keyString) {
     try {
       final clean = keyString.replaceAll(RegExp(r'\s+'), '');
       final parts = clean.split('.');
       if (parts.length != 3 || (parts[0] != 'KRIYA' && parts[0] != 'BCODE')) {
-        return LicenseValidationResult.invalid;
+        return null;
       }
       final payloadBytes = base64Url.decode(base64.normalize(parts[1]));
       final sigBytes = base64Url.decode(base64.normalize(parts[2]));
-      if (sigBytes.length != 256) return LicenseValidationResult.invalid;
+      if (sigBytes.length != 256) return null;
 
       BigInt sigInt = BigInt.zero;
       for (final byte in sigBytes) {
@@ -74,29 +77,45 @@ class LicenseVerifier {
         temp = temp >> 8;
       }
 
-      if (emBytes[0] != 0x00 || emBytes[1] != 0x01) return LicenseValidationResult.invalid;
+      if (emBytes[0] != 0x00 || emBytes[1] != 0x01) return null;
 
       var i = 2;
       while (i < 256 && emBytes[i] == 0xff) {
         i++;
       }
-      if (i >= 256 || emBytes[i] != 0x00) return LicenseValidationResult.invalid;
+      if (i >= 256 || emBytes[i] != 0x00) return null;
       i++;
 
-      if (256 - i != _sha256Asn1Header.length + 32) return LicenseValidationResult.invalid;
+      if (256 - i != _sha256Asn1Header.length + 32) return null;
 
       for (var j = 0; j < _sha256Asn1Header.length; j++) {
-        if (emBytes[i + j] != _sha256Asn1Header[j]) return LicenseValidationResult.invalid;
+        if (emBytes[i + j] != _sha256Asn1Header[j]) return null;
       }
 
       final expectedHash = sha256.convert(payloadBytes).bytes;
       for (var j = 0; j < 32; j++) {
         if (emBytes[i + _sha256Asn1Header.length + j] != expectedHash[j]) {
-          return LicenseValidationResult.invalid;
+          return null;
         }
       }
 
-      final payload = utf8.decode(payloadBytes);
+      return utf8.decode(payloadBytes);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  LicenseValidationResult validate(
+    String keyString, {
+    String? currentDeviceId,
+    int? minClockEpoch,
+    DateTime? now,
+  }) {
+    try {
+      final payload = verifySignedPayload(keyString);
+      if (payload == null) {
+        return LicenseValidationResult.invalid;
+      }
       String? boundId;
       DateTime? expiryDate;
 
@@ -120,12 +139,13 @@ class LicenseVerifier {
       }
 
       if (boundId != null && (boundId.startsWith('KRIYA-') || boundId.startsWith('BCODE-'))) {
-        if (currentDeviceId != null && currentDeviceId.isNotEmpty) {
-          if (boundId != currentDeviceId) {
+        if (currentDeviceId != null) {
+          if (currentDeviceId.isEmpty || boundId != currentDeviceId) {
             return LicenseValidationResult(
               isValid: false,
-              errorMessage:
-                  'This license key is locked to device $boundId and cannot be used on this phone.',
+              errorMessage: currentDeviceId.isEmpty
+                  ? 'Unable to verify device identity for this device-locked license key.'
+                  : 'This license key is locked to device $boundId and cannot be used on this phone.',
               deviceId: boundId,
               expiryDate: expiryDate,
             );
@@ -133,14 +153,25 @@ class LicenseVerifier {
         }
       }
 
-      if (expiryDate != null && DateTime.now().isAfter(expiryDate)) {
-        return LicenseValidationResult(
-          isValid: false,
-          deviceId: boundId,
-          errorMessage:
-              'Your 6-Month Semester Pass expired on ${expiryDate.toLocal().toString().split(" ")[0]}. Renew to continue enjoying Pro features.',
-          expiryDate: expiryDate,
+      if (expiryDate != null) {
+        final systemEpoch =
+            (now ?? DateTime.now()).toUtc().millisecondsSinceEpoch ~/ 1000;
+        final effectiveEpoch = minClockEpoch != null
+            ? max(systemEpoch, minClockEpoch)
+            : systemEpoch;
+        final effectiveNow = DateTime.fromMillisecondsSinceEpoch(
+          effectiveEpoch * 1000,
+          isUtc: true,
         );
+        if (effectiveNow.isAfter(expiryDate)) {
+          return LicenseValidationResult(
+            isValid: false,
+            deviceId: boundId,
+            errorMessage:
+                'Your 6-Month Semester Pass expired on ${expiryDate.toLocal().toString().split(" ")[0]}. Renew to continue enjoying Pro features.',
+            expiryDate: expiryDate,
+          );
+        }
       }
 
       return LicenseValidationResult(
@@ -153,7 +184,17 @@ class LicenseVerifier {
     }
   }
 
-  bool verify(String keyString, {String? currentDeviceId}) {
-    return validate(keyString, currentDeviceId: currentDeviceId).isValid;
+  bool verify(
+    String keyString, {
+    String? currentDeviceId,
+    int? minClockEpoch,
+    DateTime? now,
+  }) {
+    return validate(
+      keyString,
+      currentDeviceId: currentDeviceId,
+      minClockEpoch: minClockEpoch,
+      now: now,
+    ).isValid;
   }
 }

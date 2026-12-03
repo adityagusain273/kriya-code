@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kriya_code/core/di.dart';
@@ -9,6 +11,7 @@ import 'package:kriya_code/plugins/ui/extensions_page.dart';
 import 'package:kriya_code/execution/runtime_download_service.dart';
 import 'package:kriya_code/monetization/ad_service.dart';
 import 'package:kriya_code/monetization/entitlement_service.dart';
+import 'package:kriya_code/monetization/license_service.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -216,6 +219,72 @@ void main() {
     expect(find.text('Unlock'), findsNothing);
     expect(find.byTooltip('Install'), findsWidgets);
   });
+
+  testWidgets(
+      'expired 6-month subscription restores mission banner and unlock buttons while keeping ad-unlocked extensions',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    sl.registerSingleton<ExtensionInstallStore>(ExtensionInstallStore(prefs));
+    sl.registerSingleton<RuntimeDownloadService>(RuntimeDownloadService(
+      client: _ThrowingClient(),
+      prefs: prefs,
+      runtimesRootResolver: _StubResolver.root,
+      extractor: (_) async => true,
+    ));
+
+    var fakeNow =
+        DateTime.fromMillisecondsSinceEpoch(1893455990 * 1000, isUtc: true);
+    final entitlements = LocalEntitlementService(
+      prefs,
+      verifier: _ExpiryTestVerifier(),
+      clock: () => fakeNow,
+    );
+    await tester.runAsync(() async {
+      await entitlements.unlockExtension('bcode.lang.python');
+      final payload = base64Url
+          .encode('pro:BCODE-DEV-LOCAL:1893456000'.codeUnits)
+          .replaceAll('=', '');
+      final semesterKey =
+          'KRIYA.$payload.${base64Url.encode(List.filled(256, 1)).replaceAll('=', '')}';
+      await entitlements.activateWithLicenseKey(semesterKey);
+    });
+    sl.registerSingleton<EntitlementService>(entitlements);
+    sl.registerSingleton<AdService>(AdMobAdService());
+
+    await tester.pumpWidget(
+        const MaterialApp(home: Scaffold(body: ExtensionsPage())));
+    await tester.pump();
+
+    expect(find.text('Advertising helps keep Kriya free 🥺'), findsNothing);
+    expect(find.text('Unlock'), findsNothing);
+
+    fakeNow =
+        DateTime.fromMillisecondsSinceEpoch(1893456005 * 1000, isUtc: true);
+    expect(entitlements.isPro, isFalse);
+    await tester.pumpAndSettle();
+
+    expect(find.text('Advertising helps keep Kriya free 🥺'), findsOneWidget);
+    expect(find.text('Unlock'), findsWidgets);
+
+    final pythonTile = find.ancestor(
+      of: find.text('Python'),
+      matching: find.byType(ListTile),
+    );
+    expect(
+      find.descendant(of: pythonTile, matching: find.byTooltip('Install')),
+      findsOneWidget,
+    );
+
+    final javaTile = find.ancestor(
+      of: find.text('Java'),
+      matching: find.byType(ListTile),
+    );
+    expect(
+      find.descendant(of: javaTile, matching: find.text('Unlock')),
+      findsOneWidget,
+    );
+  });
 }
 
 class _FakeInstaller extends ExtensionInstaller {
@@ -300,4 +369,31 @@ class _ThrowingClient implements http.Client {
   @override
   dynamic noSuchMethod(Invocation invocation) =>
       throw StateError('network disabled in test');
+}
+
+class _ExpiryTestVerifier extends LicenseVerifier {
+  @override
+  LicenseValidationResult validate(
+    String keyString, {
+    String? currentDeviceId,
+    int? minClockEpoch,
+    DateTime? now,
+  }) {
+    final expiry =
+        DateTime.fromMillisecondsSinceEpoch(1893456000 * 1000, isUtc: true);
+    final ref = (now ?? DateTime.now()).toUtc();
+    if (ref.isAfter(expiry)) {
+      return LicenseValidationResult(
+        isValid: false,
+        deviceId: currentDeviceId,
+        expiryDate: expiry,
+        errorMessage: 'expired',
+      );
+    }
+    return LicenseValidationResult(
+      isValid: true,
+      deviceId: currentDeviceId,
+      expiryDate: expiry,
+    );
+  }
 }

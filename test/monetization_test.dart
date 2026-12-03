@@ -1,10 +1,13 @@
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:google_mobile_ads/google_mobile_ads.dart';
 import 'package:kriya_code/core/di.dart';
 import 'package:kriya_code/monetization/entitlement_service.dart';
 import 'package:kriya_code/monetization/ad_service.dart';
+import 'package:kriya_code/monetization/license_service.dart';
 import 'package:kriya_code/monetization/pro_paywall_sheet.dart';
 import 'package:kriya_code/monetization/runtime_unlock_flow.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -94,6 +97,48 @@ void main() {
       expect(service2.isExtensionUnlocked('bcode.lang.kotlin'), isTrue);
       expect(service2.isExtensionUnlocked('bcode.lang.rust'), isFalse);
     });
+
+    test(
+        '6-month semester pass expires mid-session when effectiveNow passes expiryDate, keeping ad-unlocked items intact',
+        () async {
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      var fakeNow = DateTime.fromMillisecondsSinceEpoch(1893455990 * 1000, isUtc: true);
+      final service = LocalEntitlementService(
+        prefs,
+        verifier: _AlwaysValidTestVerifier(),
+        clock: () => fakeNow,
+      );
+
+      await service.unlockRuntime('cpython');
+      await service.unlockExtension('com.example.rust');
+
+      final payload = base64Url
+          .encode('pro:BCODE-DEV-LOCAL:1893456000'.codeUnits)
+          .replaceAll('=', '');
+      final semesterKey =
+          'KRIYA.$payload.${base64Url.encode(List.filled(256, 1)).replaceAll('=', '')}';
+
+      final result = await service.activateWithLicenseKey(semesterKey);
+      expect(result.isValid, isTrue);
+      expect(service.isPro, isTrue);
+      expect(service.isRuntimeUnlocked('clang'), isTrue);
+      expect(service.isExtensionUnlocked('bcode.lang.java'), isTrue);
+
+      var notified = 0;
+      service.addListener(() => notified++);
+
+      fakeNow = DateTime.fromMillisecondsSinceEpoch(1893456005 * 1000, isUtc: true);
+
+      expect(service.isPro, isFalse);
+      expect((await service.current()).proTier, isFalse);
+      expect(service.isRuntimeUnlocked('clang'), isFalse);
+      expect(service.isExtensionUnlocked('bcode.lang.java'), isFalse);
+      expect(service.isRuntimeUnlocked('cpython'), isTrue);
+      expect(service.isExtensionUnlocked('com.example.rust'), isTrue);
+      await Future<void>.delayed(Duration.zero);
+      expect(notified, greaterThan(0));
+    });
   });
 
   group('AdMobAdService', () {
@@ -144,7 +189,7 @@ void main() {
       await tester.tap(find.text('Enter License Key'));
       await tester.pumpAndSettle();
 
-      expect(find.text('Paste your Pro license key (starts with BCODE.) to activate offline:'), findsOneWidget);
+      expect(find.text('Paste your Pro license key (starts with KRIYA. or BCODE.) to activate offline:'), findsOneWidget);
 
       // Enter invalid key
       await tester.enterText(find.byType(TextField), 'BCODE.fake.invalid');
@@ -197,7 +242,7 @@ void main() {
       await tester.tap(find.text('Enter License Key & Unlock Pro'));
       await tester.pumpAndSettle();
 
-      expect(find.text('Paste your Pro license key (starts with BCODE.) to activate offline:'), findsOneWidget);
+      expect(find.text('Paste your Pro license key (starts with KRIYA. or BCODE.) to activate offline:'), findsOneWidget);
     });
 
     testWidgets('ProPaywallSheet shows active state and allows resetting to free tier',
@@ -224,19 +269,22 @@ void main() {
       await tester.tap(find.text('Reset to Free Tier (For Testing)'));
       await tester.pumpAndSettle();
 
+      expect(entitlements.isPro, isFalse);
       expect(entitlements.isRuntimeUnlocked(''), isFalse);
     });
 
     testWidgets('ProPaywallSheet shows Semester Pass active state for 6-month license',
         (tester) async {
       final payload = base64Url.encode('pro:BCODE-DEV-LOCAL:1893456000'.codeUnits).replaceAll('=', '');
-      final semesterKey = 'BCODE.$payload.${base64Url.encode(List.filled(256, 1)).replaceAll('=', '')}';
+      final semesterKey = 'KRIYA.$payload.${base64Url.encode(List.filled(256, 1)).replaceAll('=', '')}';
       SharedPreferences.setMockInitialValues({'bcode_license_key': semesterKey});
       final prefs = await SharedPreferences.getInstance();
-      final entitlements = LocalEntitlementService(prefs);
+      final entitlements = LocalEntitlementService(
+        prefs,
+        verifier: _AlwaysValidTestVerifier(),
+      );
+      await tester.runAsync(entitlements.restore);
       sl.registerSingleton<EntitlementService>(entitlements);
-
-      await entitlements.unlockRuntime('');
 
       await tester.pumpWidget(
         const MaterialApp(
@@ -252,85 +300,57 @@ void main() {
     });
   });
 
-  group('DuolingoAdUnlockSheet', () {
-    testWidgets('requires countdown before granting single-action unlock when offline',
-        (tester) async {
-      SharedPreferences.setMockInitialValues({});
+  group('LocalEntitlementService secure HMAC storage', () {
+    test('rejects tampered shared_prefs unlocks when enforceSecureUnlocks is true', () async {
+      FlutterSecureStorage.setMockInitialValues({});
+      SharedPreferences.setMockInitialValues({
+        'bcode_unlocked_runtimes': ['cpython', 'clang'],
+        'bcode_unlocked_extensions': ['bcode.lang.python'],
+      });
       final prefs = await SharedPreferences.getInstance();
-      final entitlements = LocalEntitlementService(prefs);
-      sl.registerSingleton<EntitlementService>(entitlements);
-      sl.registerSingleton<AdService>(AdMobAdService());
+      final service = LocalEntitlementService(prefs, enforceSecureUnlocks: true);
+      await service.restore();
 
-      await tester.pumpWidget(
-        const MaterialApp(
-          home: Scaffold(
-            body: DuolingoAdUnlockSheet(
-              runtimeId: 'clang',
-              runtimeTitle: 'C / C++',
-              initialCountdownSeconds: 2,
-            ),
-          ),
-        ),
-      );
-      await tester.pump();
-
-      expect(find.text('Advertising helps keep Kriya free 🥺'), findsOneWidget);
-      expect(find.text('GO AD FREE'), findsOneWidget);
-      expect(find.text('Unlocked'), findsNothing);
-      expect(entitlements.isRuntimeUnlocked('clang'), isFalse);
-
-      await tester.pump(const Duration(seconds: 1));
-      expect(find.text('Unlocked'), findsNothing);
-      expect(entitlements.isRuntimeUnlocked('clang'), isFalse);
-
-      await tester.pump(const Duration(seconds: 2));
-      await tester.pumpAndSettle();
-
-      expect(find.text('Unlocked'), findsOneWidget);
-      expect(find.textContaining('Continue & Download C / C++'), findsOneWidget);
-      expect(entitlements.isRuntimeUnlocked('clang'), isFalse);
+      expect(service.isRuntimeUnlocked('cpython'), isFalse);
+      expect(service.isExtensionUnlocked('bcode.lang.python'), isFalse);
     });
 
-    testWidgets('unlocks extension with action label after countdown when ad fails offline',
-        (tester) async {
+    test('persists HMAC-signed unlocks and rejects tampered signature', () async {
+      final secureMem = <String, String>{};
+      FlutterSecureStorage.setMockInitialValues(secureMem);
       SharedPreferences.setMockInitialValues({});
       final prefs = await SharedPreferences.getInstance();
-      final entitlements = LocalEntitlementService(prefs);
-      sl.registerSingleton<EntitlementService>(entitlements);
-      sl.registerSingleton<AdService>(AdMobAdService());
 
-      expect(entitlements.isExtensionUnlocked('bcode.lang.rust'), isFalse);
+      final service1 = LocalEntitlementService(prefs, enforceSecureUnlocks: true);
+      await service1.restore();
+      await service1.unlockRuntime('cpython');
+      await service1.unlockExtension('com.example.rust');
 
-      await tester.pumpWidget(
-        const MaterialApp(
-          home: Scaffold(
-            body: DuolingoAdUnlockSheet(
-              extensionId: 'bcode.lang.rust',
-              title: 'Rust',
-              actionLabel: 'Continue & Install Rust',
-              initialCountdownSeconds: 1,
-            ),
-          ),
-        ),
-      );
-      await tester.pump();
-      expect(find.text('Unlocked'), findsNothing);
+      final service2 = LocalEntitlementService(prefs, enforceSecureUnlocks: true);
+      await service2.restore();
+      expect(service2.isRuntimeUnlocked('cpython'), isTrue);
+      expect(service2.isExtensionUnlocked('com.example.rust'), isTrue);
 
-      await tester.pump(const Duration(seconds: 2));
-      await tester.pumpAndSettle();
+      // Tamper with HMAC payload in secure storage.
+      const storage = FlutterSecureStorage();
+      final stored = await storage.read(key: 'bcode_unlocks_v1');
+      expect(stored, isNotNull);
+      await storage.write(key: 'bcode_unlocks_v1', value: '${stored}deadbeef');
 
-      expect(find.text('Unlocked'), findsOneWidget);
-      expect(find.textContaining('Continue & Install Rust'), findsOneWidget);
-      expect(entitlements.isExtensionUnlocked('bcode.lang.rust'), isFalse);
+      final tamperedService = LocalEntitlementService(prefs, enforceSecureUnlocks: true);
+      await tamperedService.restore();
+      expect(tamperedService.isRuntimeUnlocked('cpython'), isFalse);
+      expect(tamperedService.isExtensionUnlocked('com.example.rust'), isFalse);
     });
+  });
 
-    testWidgets('ensureRuntimeUnlocked returns true for single download without persistent unlock',
-        (tester) async {
+  group('RewardedAd & Anti-Bypass Gate', () {
+    testWidgets('earnedReward permanently unlocks runtime and closes sheet', (tester) async {
       SharedPreferences.setMockInitialValues({});
       final prefs = await SharedPreferences.getInstance();
       final entitlements = LocalEntitlementService(prefs);
       sl.registerSingleton<EntitlementService>(entitlements);
-      sl.registerSingleton<AdService>(AdMobAdService());
+      sl.registerSingleton<AdService>(_FakeAdService([AdOutcome.earnedReward]));
 
       bool? unlocked;
       await tester.pumpWidget(
@@ -355,20 +375,231 @@ void main() {
       await tester.tap(find.text('Download'));
       await tester.pumpAndSettle();
 
-      expect(entitlements.isRuntimeUnlocked('clang'), isFalse);
-      expect(find.text('Unlocked'), findsNothing);
-
-      await tester.pump(const Duration(seconds: 7));
-      await tester.pumpAndSettle();
-
-      expect(find.text('Unlocked'), findsOneWidget);
-      expect(entitlements.isRuntimeUnlocked('clang'), isFalse);
-
-      await tester.tap(find.textContaining('Continue & Download C / C++'));
+      await tester.tap(find.textContaining('Watch Short Ad & Unlock C / C++'));
       await tester.pumpAndSettle();
 
       expect(unlocked, isTrue);
-      expect(entitlements.isRuntimeUnlocked('clang'), isFalse);
+      expect(entitlements.isRuntimeUnlocked('clang'), isTrue);
+    });
+
+    testWidgets('failedGracefully (online no-fill) allows single download without permanent unlock',
+        (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      final entitlements = LocalEntitlementService(prefs);
+      sl.registerSingleton<EntitlementService>(entitlements);
+      sl.registerSingleton<AdService>(_FakeAdService([AdOutcome.failedGracefully]));
+
+      bool? unlocked;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (ctx) => ElevatedButton(
+                onPressed: () async {
+                  unlocked = await ensureExtensionUnlocked(
+                    ctx,
+                    extensionId: 'bcode.lang.rust',
+                    extensionTitle: 'Rust',
+                  );
+                },
+                child: const Text('Install'),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('Install'));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.textContaining('Watch Short Ad & Install Rust'));
+      await tester.pumpAndSettle();
+
+      expect(unlocked, isTrue);
+      expect(entitlements.isExtensionUnlocked('bcode.lang.rust'), isFalse);
+    });
+
+    testWidgets('adBlocked shows respectful blocker dialog and Retry unlocks when blocker disabled',
+        (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      final entitlements = LocalEntitlementService(prefs);
+      sl.registerSingleton<EntitlementService>(entitlements);
+      sl.registerSingleton<AdService>(
+        _FakeAdService([AdOutcome.adBlocked, AdOutcome.earnedReward]),
+      );
+
+      bool? unlocked;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (ctx) => ElevatedButton(
+                onPressed: () async {
+                  unlocked = await ensureRuntimeUnlocked(
+                    ctx,
+                    runtimeId: 'cpython',
+                    runtimeTitle: 'Python',
+                  );
+                },
+                child: const Text('Download'),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('Download'));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.textContaining('Watch Short Ad & Unlock Python'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Please Disable Your Ad Blocker'), findsOneWidget);
+      expect(find.text('Upgrade to Pro'), findsOneWidget);
+      expect(find.text('Retry'), findsOneWidget);
+      expect(entitlements.isRuntimeUnlocked('cpython'), isFalse);
+
+      await tester.tap(find.text('Retry'));
+      await tester.pumpAndSettle();
+
+      expect(unlocked, isTrue);
+      expect(entitlements.isRuntimeUnlocked('cpython'), isTrue);
+    });
+
+    testWidgets('offline outcome refuses unlock and shows internet required dialog',
+        (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      final entitlements = LocalEntitlementService(prefs);
+      sl.registerSingleton<EntitlementService>(entitlements);
+      sl.registerSingleton<AdService>(_FakeAdService([AdOutcome.offline]));
+
+      bool? unlocked;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (ctx) => ElevatedButton(
+                onPressed: () async {
+                  unlocked = await ensureRuntimeUnlocked(
+                    ctx,
+                    runtimeId: 'cpython',
+                    runtimeTitle: 'Python',
+                  );
+                },
+                child: const Text('Download'),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('Download'));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.textContaining('Watch Short Ad & Unlock Python'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Internet Connection Required'), findsOneWidget);
+      expect(entitlements.isRuntimeUnlocked('cpython'), isFalse);
+
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      expect(unlocked, isNull);
+    });
+
+    testWidgets('unlockExtraQuotaWithAd requires earnedReward and denies offline or no-fill',
+        (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      sl.registerSingleton<EntitlementService>(LocalEntitlementService(prefs));
+      final adService = _FakeAdService([
+        AdOutcome.failedGracefully,
+        AdOutcome.cancelled,
+        AdOutcome.earnedReward,
+      ]);
+      sl.registerSingleton<AdService>(adService);
+
+      final results = <bool>[];
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (ctx) => ElevatedButton(
+                onPressed: () async {
+                  results.add(
+                    await unlockExtraQuotaWithAd(
+                      ctx,
+                      rewardTitle: '+1 Cloud Build',
+                    ),
+                  );
+                },
+                child: const Text('Earn'),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('Earn'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Earn'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Earn'));
+      await tester.pumpAndSettle();
+
+      expect(results, [false, false, true]);
     });
   });
+}
+
+class _AlwaysValidTestVerifier extends LicenseVerifier {
+  @override
+  LicenseValidationResult validate(
+    String keyString, {
+    String? currentDeviceId,
+    int? minClockEpoch,
+    DateTime? now,
+  }) {
+    return LicenseValidationResult(
+      isValid: true,
+      deviceId: currentDeviceId,
+      expiryDate: DateTime.fromMillisecondsSinceEpoch(1893456000 * 1000, isUtc: true),
+    );
+  }
+}
+
+class _FakeAdService implements AdService {
+  final List<AdOutcome> _outcomes;
+  int _index = 0;
+
+  _FakeAdService(this._outcomes);
+
+  @override
+  bool get isAdReady => true;
+
+  @override
+  Future<void> initialize() async {}
+
+  @override
+  void preloadRewardedAd() {}
+
+  @override
+  BannerAd? createMediumRectangleAd({
+    required void Function() onAdLoaded,
+    required void Function(LoadAdError error) onAdFailedToLoad,
+  }) =>
+      null;
+
+  @override
+  Future<AdOutcome> showRewardedAd({
+    required BuildContext context,
+    required String runtimeTitle,
+  }) async {
+    if (_outcomes.isEmpty) return AdOutcome.failedGracefully;
+    final i = _index < _outcomes.length ? _index++ : _outcomes.length - 1;
+    return _outcomes[i];
+  }
 }
