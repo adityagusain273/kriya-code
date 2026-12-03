@@ -11,6 +11,8 @@ import '../core/haptics.dart';
 import '../core/network_helper.dart';
 import '../ai/ui/ai_assist_sheet.dart';
 import 'autocomplete_bar.dart';
+import 'highlighting/async_highlighter.dart';
+import 'highlighting/bcode_controller.dart';
 import 'highlighting/syntax_themes.dart';
 import 'highlighting/highlight_service.dart';
 import 'line_number_gutter.dart';
@@ -54,7 +56,6 @@ import 'global_search.dart';
 import 'quick_open.dart';
 import 'shortcut_bar.dart';
 import 'symbol_outline.dart';
-import '../ai/ui/floating_ai_bot.dart';
 
 class EditorPage extends StatefulWidget {
   const EditorPage({super.key});
@@ -64,9 +65,12 @@ class EditorPage extends StatefulWidget {
 }
 
 class _EditorPageState extends State<EditorPage>
-    with TickerProviderStateMixin, WidgetsBindingObserver {
+    with TickerProviderStateMixin, WidgetsBindingObserver, RestorationMixin {
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
-  bool _showFind = false;
+  final RestorableBool _showFindRestorable = RestorableBool(false);
+  bool get _showFind => _showFindRestorable.value;
+  set _showFind(bool v) => _showFindRestorable.value = v;
+
   bool _exitPromptOpen = false;
   TabController? _tabController;
   int _tabControllerLength = -1;
@@ -79,6 +83,11 @@ class _EditorPageState extends State<EditorPage>
   EditorTab? _diagnosticsTab;
   Timer? _diagnosticsTimer;
 
+  EditorTab? _observedTab;
+  BCodeController? _observedController;
+  int _observedTextVersion = -1;
+  int _observedOffset = -1;
+
   late final DefinitionProvider _definitions =
       DefinitionProvider(fs: sl<FsService>());
 
@@ -87,11 +96,28 @@ class _EditorPageState extends State<EditorPage>
   final FocusNode _editorFocus = FocusNode();
 
   /// Live preview of editor font size during pinch-to-zoom gestures.
-  double? _previewFontSize;
+  final ValueNotifier<double?> _previewFontSize = ValueNotifier<double?>(null);
   final FileExplorerController _explorerController = FileExplorerController();
 
   /// Vertical scroll offset of the code field, feeding the line-number column.
   final ValueNotifier<double> _gutterScroll = ValueNotifier<double>(0);
+
+  String? _cachedStyleKey;
+  Map<String, TextStyle>? _cachedSyntaxTheme;
+  double? _cachedCharWidth;
+  double? _cachedLineHeight;
+  Color? _cachedGutterColor;
+  EditorTab? _cachedWrapTab;
+  int _cachedWrapVersion = -1;
+  List<String>? _cachedWrapTexts;
+
+  @override
+  String? get restorationId => 'editor_page';
+
+  @override
+  void restoreState(RestorationBucket? oldBucket, bool initialRestore) {
+    registerForRestoration(_showFindRestorable, 'show_find');
+  }
 
   /// Height of one code line as the field lays it out.
   ///
@@ -172,12 +198,51 @@ class _EditorPageState extends State<EditorPage>
     });
   }
 
+  void _attachObservedTab(EditorTab? tab) {
+    final nextController = (tab != null && tab.isLoaded) ? tab.controller : null;
+    if (identical(_observedTab, tab) &&
+        identical(_observedController, nextController)) {
+      return;
+    }
+    _observedController?.removeListener(_onActiveControllerChanged);
+    _observedTab = tab;
+    _observedController = nextController;
+    if (nextController != null) {
+      _observedTextVersion = nextController.textVersion;
+      _observedOffset = nextController.selection.baseOffset;
+      nextController.addListener(_onActiveControllerChanged);
+    } else {
+      _observedTextVersion = -1;
+      _observedOffset = -1;
+    }
+  }
+
+  void _onActiveControllerChanged() {
+    final tab = _observedTab;
+    final controller = _observedController;
+    if (!mounted || tab == null || controller == null || !tab.isLoaded) return;
+    final version = controller.textVersion;
+    final offset = controller.selection.baseOffset;
+    if (version != _observedTextVersion) {
+      _observedTextVersion = version;
+      _observedOffset = offset;
+      tab.clearRuntimeDiagnosticsIfModified();
+      _autocomplete.setLanguage(tab.languageId);
+      _autocomplete.onTextChanged(controller.text, offset);
+      _scheduleDiagnostics(tab);
+    } else if (offset != _observedOffset) {
+      _observedOffset = offset;
+      _autocomplete.onTextChanged(controller.text, offset);
+    }
+  }
+
   void _onTabsChanged() {
     if (!mounted) return;
-    _gutterScroll.value = 0;
     final tab = sl<TabManager>().active;
+    _gutterScroll.value = tab?.pendingScrollOffset ?? 0;
+    _attachObservedTab(tab);
     _autocomplete.setLanguage(tab?.languageId);
-    if (tab != null) {
+    if (tab != null && tab.isLoaded) {
       _autocomplete.onTextChanged(
           tab.controller.text, tab.controller.selection.baseOffset);
     } else {
@@ -364,6 +429,9 @@ class _EditorPageState extends State<EditorPage>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _observedController?.removeListener(_onActiveControllerChanged);
+    _showFindRestorable.dispose();
+    _previewFontSize.dispose();
     _editorFocus.dispose();
     _gutterScroll.dispose();
     _explorerController.dispose();
@@ -373,7 +441,10 @@ class _EditorPageState extends State<EditorPage>
     _tabController?.dispose();
     _autocomplete.dispose();
     _diagnosticsTimer?.cancel();
-    unawaited(_previewServer.stop().catchError((Object _) {}));
+    final preview = _previewServer;
+    if (preview != null) {
+      unawaited(preview.stop().catchError((Object _) {}));
+    }
     final liveServer = _liveServer;
     if (liveServer != null) {
       unawaited(liveServer.stop().catchError((Object _) {}));
@@ -383,14 +454,23 @@ class _EditorPageState extends State<EditorPage>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    // Autosave used to fire only on the timer; process-kill mid-debounce left a
-    // truncated file. Flush on every pause so no dirty buffer outlives the UI.
-    if (state == AppLifecycleState.paused ||
-        state == AppLifecycleState.inactive ||
+    if (state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.paused ||
         state == AppLifecycleState.detached) {
       final tabs = sl<TabManager>();
-      unawaited(tabs.saveAll());
+      final activePath = tabs.active?.filePath;
+      unawaited(tabs.flushDrafts(
+        scrollOffsetFor: (path) => path == activePath ? _gutterScroll.value : 0,
+      ));
       unawaited(tabs.flushSession());
+      if (state != AppLifecycleState.inactive && sl<SettingsStore>().autoSave) {
+        unawaited(tabs.saveAll());
+      }
+      if (state == AppLifecycleState.paused ||
+          state == AppLifecycleState.hidden) {
+        unawaited(AsyncHighlighter.instance.trimMemory(killWorker: true));
+      }
     }
   }
 
@@ -595,24 +675,16 @@ class _EditorPageState extends State<EditorPage>
     final text = ctrl.text;
     final sel = ctrl.selection;
     if (sel.start < 0) return;
-    final lines = text.split('\n');
-    int lineStart = 0;
-    int lineIdx = 0;
-    for (int i = 0; i < lines.length; i++) {
-      final end = lineStart + lines[i].length;
-      if (end >= sel.start || i == lines.length - 1) {
-        lineIdx = i;
-        break;
-      }
-      lineStart = end + 1;
-    }
-    final deleteFrom = lineStart;
-    final lineEnd = lineStart + lines[lineIdx].length;
+    final caret = sel.start.clamp(0, text.length);
+    final prevNl = caret == 0 ? -1 : text.lastIndexOf('\n', caret - 1);
+    final lineStart = prevNl == -1 ? 0 : prevNl + 1;
+    final nextNl = text.indexOf('\n', caret);
+    final lineEnd = nextNl == -1 ? text.length : nextNl;
     final deleteTo = lineEnd < text.length ? lineEnd + 1 : lineEnd;
-    final newText = text.replaceRange(deleteFrom, deleteTo, '');
+    final newText = text.replaceRange(lineStart, deleteTo, '');
     ctrl.value = TextEditingValue(
       text: newText,
-      selection: TextSelection.collapsed(offset: deleteFrom.clamp(0, newText.length)),
+      selection: TextSelection.collapsed(offset: lineStart.clamp(0, newText.length)),
     );
   }
 
@@ -715,21 +787,7 @@ class _EditorPageState extends State<EditorPage>
 
   String _langName(String? id, String ext) {
     if (id != null && id.isNotEmpty) {
-      switch (id.toLowerCase()) {
-        case 'ruby':
-          return 'Ruby';
-        case 'rust':
-          return 'Rust';
-        case 'go':
-          return 'Go';
-        case 'kotlin':
-          return 'Kotlin';
-        case 'bash':
-        case 'shell':
-          return 'Shell Script';
-        default:
-          return id;
-      }
+      return _displayNameForLang(id.toLowerCase());
     }
     switch (ext) {
       case 'c':
@@ -783,53 +841,38 @@ class _EditorPageState extends State<EditorPage>
     if (tab == null) return;
     final controller = tab.controller;
     final text = controller.text;
-    final totalLines = text.split('\n').length;
-    final lineCtrl = TextEditingController();
+    var totalLines = 1;
+    for (var i = 0; i < text.length; i++) {
+      if (text.codeUnitAt(i) == 10) totalLines++;
+    }
 
-    final result = await showDialog<int>(
+    final raw = await showDialog<String>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text('Go to Line (1-$totalLines)'),
-        content: TextField(
-          controller: lineCtrl,
-          keyboardType: TextInputType.number,
-          autofocus: true,
-          decoration: const InputDecoration(
-            hintText: 'Line number',
-            border: OutlineInputBorder(),
-          ),
-          onSubmitted: (_) {
-            final num = int.tryParse(lineCtrl.text);
-            if (num != null && num >= 1 && num <= totalLines) {
-              Navigator.pop(ctx, num);
-            }
-          },
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () {
-              final num = int.tryParse(lineCtrl.text);
-              if (num != null && num >= 1 && num <= totalLines) {
-                Navigator.pop(ctx, num);
-              }
-            },
-            child: const Text('Go'),
-          ),
-        ],
+      builder: (_) => _TextPromptDialog(
+        title: 'Go to Line (1-$totalLines)',
+        hintText: 'Line number',
+        confirmLabel: 'Go',
+        keyboardType: TextInputType.number,
+        validator: (val) {
+          final num = int.tryParse(val);
+          return num != null && num >= 1 && num <= totalLines;
+        },
       ),
     );
-    lineCtrl.dispose();
+    if (raw == null) return;
+    final targetLine = int.tryParse(raw);
+    if (targetLine == null || targetLine < 1) return;
 
-    if (result == null) return;
-
-    int pos = 0;
-    final lines = text.split('\n');
-    for (int i = 0; i < result - 1 && i < lines.length; i++) {
-      pos += lines[i].length + 1;
+    var pos = 0;
+    var line = 1;
+    while (line < targetLine && pos < text.length) {
+      final nl = text.indexOf('\n', pos);
+      if (nl == -1) {
+        pos = text.length;
+        break;
+      }
+      pos = nl + 1;
+      line++;
     }
     controller.selection = TextSelection.collapsed(offset: pos);
   }
@@ -878,6 +921,13 @@ class _EditorPageState extends State<EditorPage>
         return 'Go';
       case 'kotlin':
         return 'Kotlin';
+      case 'ruby':
+        return 'Ruby';
+      case 'bash':
+      case 'shell':
+        return 'Shell Script';
+      case 'csharp':
+        return 'C#';
       default:
         return langId.isNotEmpty
             ? '${langId[0].toUpperCase()}${langId.substring(1)}'
@@ -1107,39 +1157,78 @@ class _EditorPageState extends State<EditorPage>
   }
 
   Future<void> _showRunWithArgsDialog() async {
-    final ctrl = TextEditingController();
     final result = await showDialog<String>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Run with Arguments'),
-        content: TextField(
-          controller: ctrl,
-          autofocus: true,
-          decoration: const InputDecoration(
-            hintText: 'Enter command line arguments',
-            border: OutlineInputBorder(),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
-            child: const Text('Run'),
-          ),
-        ],
+      builder: (_) => const _TextPromptDialog(
+        title: 'Run with Arguments',
+        hintText: 'Enter command line arguments',
+        confirmLabel: 'Run',
       ),
     );
-    ctrl.dispose();
-    if (result != null && result.isNotEmpty) {
-      final args = result.split(' ').where((s) => s.isNotEmpty).toList();
+    if (result != null && result.trim().isNotEmpty) {
+      final args = result.trim().split(' ').where((s) => s.isNotEmpty).toList();
       await _runWithArgs(args);
     }
   }
 
-  Widget _buildCodeView(dynamic tab) {
+  void _ensureCodeMetricsCache(
+    BuildContext context,
+    String syntaxThemeId,
+    String fontFamily,
+    double fontSize,
+  ) {
+    final textScale = MediaQuery.textScalerOf(context).scale(1.0);
+    final key = '$syntaxThemeId|$fontFamily|$fontSize|$textScale|${Theme.of(context).brightness}';
+    if (_cachedStyleKey == key && _cachedSyntaxTheme != null) return;
+
+    final baseTheme = SyntaxThemes.fromId(syntaxThemeId).styles;
+    final syntaxTheme = <String, TextStyle>{};
+    baseTheme.forEach((k, style) {
+      syntaxTheme[k] = style.copyWith(
+        fontFamily: fontFamily,
+        fontSize: fontSize,
+        height: 1.2,
+      );
+    });
+
+    final bg = syntaxTheme['root']?.backgroundColor ?? Theme.of(context).scaffoldBackgroundColor;
+    final isLightBg = bg.computeLuminance() > 0.5;
+    _cachedGutterColor = isLightBg
+        ? Colors.black.withValues(alpha: 0.52)
+        : Colors.white.withValues(alpha: 0.54);
+
+    final charPainter = TextPainter(
+      text: TextSpan(
+        text: '0',
+        style: TextStyle(fontFamily: fontFamily, fontSize: fontSize, height: 1.2),
+      ),
+      textDirection: TextDirection.ltr,
+      textScaler: MediaQuery.textScalerOf(context),
+    )..layout();
+    _cachedCharWidth = charPainter.width;
+    charPainter.dispose();
+
+    _cachedLineHeight = _lineHeight(context, fontFamily, fontSize);
+    _cachedSyntaxTheme = syntaxTheme;
+    _cachedStyleKey = key;
+  }
+
+  List<String> _wrappedLineTexts(EditorTab tab) {
+    final version = tab.controller.textVersion;
+    if (identical(_cachedWrapTab, tab) &&
+        _cachedWrapVersion == version &&
+        _cachedWrapTexts != null) {
+      return _cachedWrapTexts!;
+    }
+    final lines = tab.controller.code.lines.lines;
+    final texts = [for (final l in lines) l.text];
+    _cachedWrapTab = tab;
+    _cachedWrapVersion = version;
+    _cachedWrapTexts = texts;
+    return texts;
+  }
+
+  Widget _buildCodeView(EditorTab tab) {
     return ListenableBuilder(
       // Installed extensions matter here: pinch-to-zoom is switched on by installing
       // an extension, and without listening to that store the editor was never
@@ -1156,168 +1245,132 @@ class _EditorPageState extends State<EditorPage>
         final wordWrap = settings.wordWrap;
         final isZoomInstalled = sl<ExtensionInstallStore>().isInstalled('bcode.zoom');
 
-        final baseTheme = SyntaxThemes.fromId(settings.syntaxThemeId).styles;
-        
-        // flutter_code_editor completely replaces text styles for tokens instead of merging.
-        // We inject the font family and size into every token style to prevent them from reverting to default.
-        final syntaxTheme = <String, TextStyle>{};
-        final fontSize =
-            _previewFontSize ?? settings.fontSize;
-        baseTheme.forEach((key, style) {
-          syntaxTheme[key] = style.copyWith(
-            fontFamily: fontFamily,
-            fontSize: fontSize,
-            height: 1.2,
-          );
-        });
-
-        final editorBackground =
-            syntaxTheme['root']?.backgroundColor ?? Colors.transparent;
-        final errorLines = _diagnostics.map((d) => d.line).toSet();
-        final gutterTextStyle = TextStyle(
-          fontFamily: fontFamily,
-          fontSize: fontSize,
-          height: 1.2,
-          color: Colors.white38,
-        );
-        // Digits are as wide as a monospace cell, so one measured glyph sizes the
-        // gutter for any line count without laying out a number per line.
-        final charPainter = TextPainter(
-          text: TextSpan(
-            text: '0',
-            style: TextStyle(fontFamily: fontFamily, fontSize: fontSize, height: 1.2),
-          ),
-          textDirection: TextDirection.ltr,
-          textScaler: MediaQuery.textScalerOf(context),
-        )..layout();
-        final measuredCharWidth = charPainter.width;
-        charPainter.dispose();
-
-        final autocomplete = ListenableBuilder(
-          listenable: tab.controller,
-          builder: (_, __) {
-            tab.clearRuntimeDiagnosticsIfModified();
-            _autocomplete.setLanguage(tab.languageId);
-            _autocomplete.onTextChanged(
-              tab.controller.text,
-              tab.controller.selection.baseOffset,
+        return ValueListenableBuilder<double?>(
+          valueListenable: _previewFontSize,
+          builder: (context, previewSize, _) {
+            final fontSize = previewSize ?? settings.fontSize;
+            _ensureCodeMetricsCache(
+              context,
+              settings.syntaxThemeId,
+              fontFamily,
+              fontSize,
             );
-            _scheduleDiagnostics(tab);
-            return const SizedBox.shrink();
-          },
-        );
+            final syntaxTheme = _cachedSyntaxTheme!;
+            final editorBackground =
+                syntaxTheme['root']?.backgroundColor ?? Colors.transparent;
+            final errorLines = _diagnostics.map((d) => d.line).toSet();
+            final gutterTextStyle = TextStyle(
+              fontFamily: fontFamily,
+              fontSize: fontSize,
+              height: 1.2,
+              color: _cachedGutterColor ?? Colors.white54,
+            );
+            final measuredCharWidth = _cachedCharWidth!;
+            final lineHeight = _cachedLineHeight!;
+            final codeTextStyle = TextStyle(
+              fontFamily: fontFamily,
+              fontSize: fontSize,
+              height: 1.2,
+            );
 
-        final editor = NotificationListener<Notification>(
-          onNotification: (n) {
-            if (n is ScrollUpdateNotification) {
-              if (n.metrics.axis == Axis.vertical) {
-                _gutterScroll.value = n.metrics.pixels;
-              }
-            } else if (n is ScrollMetricsNotification) {
-              if (n.metrics.axis == Axis.vertical) {
-                _gutterScroll.value = n.metrics.pixels;
-              }
-            }
-            return false;
-          },
-          child: CodeTheme(
-            data: CodeThemeData(styles: syntaxTheme),
-            child: CodeField(
-              controller: tab.controller,
-              focusNode: _editorFocus,
-              wrap: wordWrap,
-              expands: true,
-              background: syntaxTheme['root']?.backgroundColor ?? Colors.transparent,
-              gutterStyle: GutterStyle.none,
-
-              textStyle: TextStyle(
-                fontFamily: fontFamily,
-                fontSize: fontSize,
-                height: 1.2,
+            final editor = NotificationListener<Notification>(
+              onNotification: (n) {
+                if (n is ScrollUpdateNotification) {
+                  if (n.metrics.axis == Axis.vertical) {
+                    _gutterScroll.value = n.metrics.pixels;
+                    sl<TabManager>().updateActiveScrollOffset(n.metrics.pixels);
+                  }
+                } else if (n is ScrollMetricsNotification) {
+                  if (n.metrics.axis == Axis.vertical) {
+                    _gutterScroll.value = n.metrics.pixels;
+                  }
+                }
+                return false;
+              },
+              child: CodeTheme(
+                data: CodeThemeData(styles: syntaxTheme),
+                child: CodeField(
+                  controller: tab.controller,
+                  focusNode: _editorFocus,
+                  wrap: wordWrap,
+                  expands: true,
+                  background:
+                      syntaxTheme['root']?.backgroundColor ?? Colors.transparent,
+                  gutterStyle: GutterStyle.none,
+                  textStyle: codeTextStyle,
+                ),
               ),
-            ),
-          ),
-        );
+            );
 
-        final editorWithGutter = !showLineNumbers
-            ? editor
-            : LayoutBuilder(
-                builder: (context, constraints) {
-                  return ListenableBuilder(
-                    listenable: tab.controller,
-                    child: editor,
-                    builder: (context, child) {
-                      final lines = tab.controller.code.lines.lines;
-                      final digits = lines.length.toString().length;
-                      // Acode-style gutter: as wide as the number plus a small
-                      // margin, not a fixed band that eats a quarter of the
-                      // editor. Two columns are reserved so the first edit past
-                      // line 9 does not shift the code.
-                      final gutterWidth =
-                          8 + (digits < 2 ? 2 : digits) * measuredCharWidth + 8;
-                      // CodeField insets its text by 8 px on the left.
-                      final textWidth =
-                          constraints.maxWidth - gutterWidth - 8;
-                      return ColoredBox(
-                        color: editorBackground,
-                        child: Row(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            SizedBox(
-                              width: gutterWidth,
-                              child: LineNumberGutter(
-                                scrollPixels: _gutterScroll,
-                                lineCount: lines.length,
-                                lineHeight: _lineHeight(
-                                    context, fontFamily, fontSize),
-                                textStyle: gutterTextStyle,
-                                width: gutterWidth,
-                                errorLines: errorLines,
-                                topPadding: 16,
-                                lineTexts: wordWrap
-                                    ? [for (final l in lines) l.text]
-                                    : null,
-                                charWidth: wordWrap ? measuredCharWidth : null,
-                                editorWidth:
-                                    wordWrap && textWidth > 0 ? textWidth : null,
-                              ),
+            final editorWithGutter = !showLineNumbers
+                ? editor
+                : LayoutBuilder(
+                    builder: (context, constraints) {
+                      return ListenableBuilder(
+                        listenable: tab.controller,
+                        child: editor,
+                        builder: (context, child) {
+                          final lines = tab.controller.code.lines.lines;
+                          final digits = lines.length.toString().length;
+                          final gutterWidth =
+                              8 + (digits < 2 ? 2 : digits) * measuredCharWidth + 8;
+                          final textWidth =
+                              constraints.maxWidth - gutterWidth - 8;
+                          return ColoredBox(
+                            color: editorBackground,
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                SizedBox(
+                                  width: gutterWidth,
+                                  child: LineNumberGutter(
+                                    scrollPixels: _gutterScroll,
+                                    lineCount: lines.length,
+                                    lineHeight: lineHeight,
+                                    textStyle: gutterTextStyle,
+                                    width: gutterWidth,
+                                    errorLines: errorLines,
+                                    topPadding: 16,
+                                    lineTexts: wordWrap
+                                        ? _wrappedLineTexts(tab)
+                                        : null,
+                                    charWidth: wordWrap ? measuredCharWidth : null,
+                                    editorWidth: wordWrap && textWidth > 0
+                                        ? textWidth
+                                        : null,
+                                  ),
+                                ),
+                                Expanded(child: child!),
+                              ],
                             ),
-                            Expanded(child: child!),
-                          ],
-                        ),
+                          );
+                        },
                       );
                     },
                   );
+
+            if (isZoomInstalled) {
+              return BCodeZoomView(
+                fontSize: settings.fontSize,
+                onFontSizePreview: (value) => _previewFontSize.value = value,
+                onFontSizeCommit: (value) {
+                  _previewFontSize.value = null;
+                  settings.fontSize = value;
                 },
+                child: editorWithGutter,
               );
+            }
 
-        final combined = Stack(
-          children: [
-            editorWithGutter,
-            Positioned.fill(child: IgnorePointer(child: autocomplete)),
-          ],
+            return editorWithGutter;
+          },
         );
-
-        if (isZoomInstalled) {
-          return BCodeZoomView(
-            fontSize: settings.fontSize,
-            onFontSizePreview: (value) => setState(() => _previewFontSize = value),
-            onFontSizeCommit: (value) {
-              setState(() => _previewFontSize = null);
-              settings.fontSize = value;
-            },
-            child: combined,
-          );
-        }
-
-        return combined;
       },
     );
   }
 
-
-  late final PreviewServer _previewServer =
-      PreviewServer(sl<FsService>().rootPath);
+  PreviewServer? _previewServer;
+  PreviewServer get _ensurePreviewServer =>
+      _previewServer ??= PreviewServer(sl<FsService>().rootPath);
 
   LiveServer? _liveServer;
 
@@ -1343,9 +1396,9 @@ class _EditorPageState extends State<EditorPage>
     final tab = sl<TabManager>().active;
     if (tab == null) return;
     await sl<TabManager>().save();
-    await _previewServer.start();
+    await _ensurePreviewServer.start();
     final rel = p.relative(tab.filePath, from: sl<FsService>().rootPath);
-    final url = _previewServer.urlFor(rel);
+    final url = _ensurePreviewServer.urlFor(rel);
     if (url == null || !mounted) return;
     await Navigator.push(
       context,
@@ -1372,7 +1425,7 @@ class _EditorPageState extends State<EditorPage>
     }
     AiAssistSheet.show(
       context,
-      initialCode: tab?.controller.text,
+      initialCode: (tab != null && tab.isLoaded) ? tab.controller.text : null,
       contextDescription: relPath,
       workspaceFolder: folder,
       onApplyCode: (newCode) {
@@ -1596,6 +1649,9 @@ class _EditorPageState extends State<EditorPage>
           return;
         }
         if (!mounted) return;
+      } else if (choice == ExitChoice.discard) {
+        await tabs.discardAllDrafts();
+        if (!mounted) return;
       }
       // Popping the root route leaves an empty navigator (a black screen); the
       // platform call is what actually closes the activity.
@@ -1628,9 +1684,16 @@ class _EditorPageState extends State<EditorPage>
           child: Scaffold(
         key: _scaffoldKey,
       appBar: AppBar(
-        title: Text(
-          tab == null ? 'Kriya' : '${tab.name}${tab.dirty ? " •" : ""}',
-          style: const TextStyle(fontSize: 16),
+        title: Semantics(
+          label: tab == null
+              ? 'Kriya'
+              : '${tab.name}${tab.dirty ? ", unsaved changes" : ""}',
+          child: Text(
+            tab == null ? 'Kriya' : '${tab.name}${tab.dirty ? " •" : ""}',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(fontSize: 16),
+          ),
         ),
         actions: [
           if (tab != null && _isPreviewable(tab.filePath))
@@ -1650,26 +1713,12 @@ class _EditorPageState extends State<EditorPage>
               onPressed: _run,
               onLongPress: _showRunWithArgsDialog,
             ),
-          IconButton(
-            icon: Container(
-              padding: const EdgeInsets.all(4),
-              decoration: BoxDecoration(
-                color: const Color(0xFF10B981).withValues(alpha: 0.15),
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(
-                  color: const Color(0xFF10B981).withValues(alpha: 0.35),
-                  width: 1,
-                ),
-              ),
-              child: const Icon(
-                Icons.smart_toy_rounded,
-                color: Color(0xFF00E676),
-                size: 20,
-              ),
+          if (sl<SettingsStore>().showAiBot)
+            IconButton(
+              icon: const _AiToolbarBadge(),
+              tooltip: 'Kriya AI Assistant',
+              onPressed: _openAiAssistant,
             ),
-            tooltip: 'Kriya AI Assistant',
-            onPressed: _openAiAssistant,
-          ),
           IconButton(
             icon: const Icon(Icons.settings),
             tooltip: 'Settings',
@@ -1696,10 +1745,6 @@ class _EditorPageState extends State<EditorPage>
                       context,
                       MaterialPageRoute(
                           builder: (_) => const ExtensionsPage(initialTab: 1)));
-                  break;
-                case 'settings':
-                  await Navigator.push(context,
-                      MaterialPageRoute(builder: (_) => SettingsPage(store: sl<SettingsStore>())));
                   break;
                 case 'save_all':
                   await tabs.saveAll();
@@ -1883,7 +1928,11 @@ class _EditorPageState extends State<EditorPage>
                           children: [
                             _tabIcon(tabs.tabs[i].filePath),
                             const SizedBox(width: 4),
-                            Text(tabs.tabs[i].name),
+                            Semantics(
+                              label:
+                                  '${tabs.tabs[i].name}${tabs.tabs[i].dirty ? ", unsaved" : ""}',
+                              child: Text(tabs.tabs[i].name),
+                            ),
                             if (tabs.tabs[i].dirty) const Text(' •'),
                             Semantics(
                               button: true,
@@ -1892,12 +1941,13 @@ class _EditorPageState extends State<EditorPage>
                                 message: 'Close tab',
                                 child: InkWell(
                                   onTap: () => _closeTabWithConfirm(i),
-                                  borderRadius: BorderRadius.circular(13),
-                                  child: Container(
-                                    width: 26,
-                                    height: 26,
-                                    alignment: Alignment.center,
-                                    child: const Icon(Icons.close, size: 16),
+                                  borderRadius: BorderRadius.circular(18),
+                                  child: const SizedBox(
+                                    width: 36,
+                                    height: 36,
+                                    child: Center(
+                                      child: Icon(Icons.close, size: 16),
+                                    ),
                                   ),
                                 ),
                               ),
@@ -1957,39 +2007,6 @@ class _EditorPageState extends State<EditorPage>
                 ),
             ],
           ),
-          if (sl<SettingsStore>().showAiBot)
-            FloatingAiBot(
-              tab: tab,
-              diagnostics: _diagnostics,
-              workspaceRoot: sl<FsService>().rootPath,
-              onApplyCode: (newCode) {
-                if (tab != null) {
-                  tab.controller.text = newCode;
-                  tab.checkDirty();
-                }
-              },
-              onDismiss: () {
-                setState(() {
-                  sl<SettingsStore>().showAiBot = false;
-                });
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(
-                    content: const Text(
-                      'AI Assistant Bot hidden. Restore from menu (⋮).',
-                    ),
-                    action: SnackBarAction(
-                      label: 'Restore',
-                      onPressed: () {
-                        setState(() {
-                          sl<SettingsStore>().showAiBot = true;
-                        });
-                      },
-                    ),
-                    duration: const Duration(seconds: 4),
-                  ),
-                );
-              },
-            ),
         ],
       ),
 
@@ -2029,16 +2046,17 @@ class _EditorPageState extends State<EditorPage>
       );
       if (result == 'save') {
         await tabs.saveAll();
-        await tabs.closeAll();
+        await tabs.closeAll(discardDrafts: true);
       } else if (result == 'discard') {
-        await tabs.closeAll();
+        await tabs.closeAll(discardDrafts: true);
       }
     } else {
-      await tabs.closeAll();
+      await tabs.closeAll(discardDrafts: true);
     }
   }
 
-  Future<void> _closeTabWithConfirm(int index) async {    Haptics.onTabClose();
+  Future<void> _closeTabWithConfirm(int index) async {
+    Haptics.onTabClose();
     final tabs = sl<TabManager>();
     final tab = tabs.tabs[index];
     if (tab.dirty) {
@@ -2065,9 +2083,9 @@ class _EditorPageState extends State<EditorPage>
       );
       if (result == 'save') {
         await tabs.save(tab);
-        await tabs.close(index);
+        await tabs.close(index, discardDraft: true);
       } else if (result == 'discard') {
-        await tabs.close(index);
+        await tabs.close(index, discardDraft: true);
       }
     } else {
       await tabs.close(index);
@@ -2127,6 +2145,10 @@ class _StatusBarState extends State<_StatusBar> {
   _DocumentStats? _stats;
   String? _statsText;
   Timer? _statsTimer;
+  int _line = 1;
+  int _col = 1;
+  int _lastCaretPos = -1;
+  String? _lastCaretText;
 
   /// The exact controller listener this widget attached. A background tab can
   /// be unloaded while its status bar is still being swapped out, and asking
@@ -2145,6 +2167,26 @@ class _StatusBarState extends State<_StatusBar> {
     if (!identical(_controller, widget.tab.controller)) _attach();
   }
 
+  void _updateCaretMetrics(CodeController controller) {
+    final text = controller.text;
+    final sel = controller.selection;
+    final pos = sel.start >= 0 ? sel.start : 0;
+    if (pos == _lastCaretPos && identical(text, _lastCaretText)) return;
+    _lastCaretPos = pos;
+    _lastCaretText = text;
+    final limit = pos < text.length ? pos : text.length;
+    var line = 1;
+    var lastNl = -1;
+    for (var i = 0; i < limit; i++) {
+      if (text.codeUnitAt(i) == 10) {
+        line++;
+        lastNl = i;
+      }
+    }
+    _line = line;
+    _col = limit - lastNl;
+  }
+
   void _attach() {
     _statsTimer?.cancel();
     final controller = widget.tab.controller;
@@ -2156,13 +2198,19 @@ class _StatusBarState extends State<_StatusBar> {
     final text = controller.text;
     _statsText = text;
     _stats = _DocumentStats.of(text);
+    _updateCaretMetrics(controller);
   }
 
   void _onChanged() {
     if (!mounted) return;
     final controller = _controller;
     if (controller == null) return;
-    setState(() {});
+    final prevLine = _line;
+    final prevCol = _col;
+    _updateCaretMetrics(controller);
+    if (_line != prevLine || _col != prevCol) {
+      setState(() {});
+    }
     if (identical(controller.text, _statsText)) return;
     _statsTimer?.cancel();
     _statsTimer = Timer(const Duration(milliseconds: 200), () {
@@ -2189,19 +2237,7 @@ class _StatusBarState extends State<_StatusBar> {
   @override
   Widget build(BuildContext context) {
     final tab = widget.tab;
-    final sel = tab.controller.selection;
     final text = tab.controller.text;
-    final pos = sel.start >= 0 ? sel.start : 0;
-    int line = 1, col = 1;
-    for (int i = 0; i < pos && i < text.length; i++) {
-      if (text[i] == '\n') {
-        line++;
-        col = 1;
-      } else {
-        col++;
-      }
-    }
-
     final stats = _stats ?? _DocumentStats.of(text);
     final langName = widget.langName;
     final plainText = tab.controller.plainTextFallback;
@@ -2209,55 +2245,74 @@ class _StatusBarState extends State<_StatusBar> {
 
     return Container(
       color: cs.surfaceContainerHighest,
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
       child: DefaultTextStyle(
         style: TextStyle(
           fontSize: 11,
-          color: cs.onSurface.withValues(alpha: 0.7),
+          color: cs.onSurface.withValues(alpha: 0.78),
         ),
         child: Row(
           children: [
-            Text('Ln $line, Col $col'),
-            const SizedBox(width: 8),
-            Text('${stats.lineCount} lines'),
-            if (plainText) ...[
-              const SizedBox(width: 8),
-              Tooltip(
-                message: 'Large file: syntax colouring is off so typing stays '
-                    'responsive.',
+            Expanded(
+              child: SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
                 child: Row(
                   children: [
-                    Icon(Icons.low_priority_rounded,
-                        size: 13, color: cs.onSurface.withValues(alpha: 0.7)),
-                    const SizedBox(width: 3),
-                    const Text('Plain text'),
+                    Text('Ln $_line, Col $_col'),
+                    const SizedBox(width: 8),
+                    Text('${stats.lineCount} lines'),
+                    if (plainText) ...[
+                      const SizedBox(width: 8),
+                      Tooltip(
+                        message:
+                            'Large file: syntax colouring is off so typing stays '
+                            'responsive.',
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(Icons.low_priority_rounded,
+                                size: 13,
+                                color: cs.onSurface.withValues(alpha: 0.78)),
+                            const SizedBox(width: 3),
+                            const Text('Plain text'),
+                          ],
+                        ),
+                      ),
+                    ],
                   ],
                 ),
               ),
-            ],
-            const Spacer(),
+            ),
+            const SizedBox(width: 8),
             Text(langName),
             const SizedBox(width: 8),
             Text(stats.lineEnding),
-            const SizedBox(width: 6),
+            const SizedBox(width: 4),
             Semantics(
               button: true,
-              label: widget.showShortcuts ? 'Hide shortcut keys' : 'Show shortcut keys',
+              label: widget.showShortcuts
+                  ? 'Hide shortcut keys'
+                  : 'Show shortcut keys',
               child: Tooltip(
-                message: widget.showShortcuts ? 'Hide shortcut bar' : 'Show shortcut bar',
+                message: widget.showShortcuts
+                    ? 'Hide shortcut bar'
+                    : 'Show shortcut bar',
                 child: InkWell(
                   onTap: widget.onToggleShortcuts,
-                  borderRadius: BorderRadius.circular(4),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-                    child: Icon(
-                      widget.showShortcuts
-                          ? Icons.keyboard_hide_outlined
-                          : Icons.keyboard_outlined,
-                      size: 16,
-                      color: widget.showShortcuts
-                          ? cs.primary
-                          : cs.onSurface.withValues(alpha: 0.6),
+                  borderRadius: BorderRadius.circular(6),
+                  child: SizedBox(
+                    width: 36,
+                    height: 32,
+                    child: Center(
+                      child: Icon(
+                        widget.showShortcuts
+                            ? Icons.keyboard_hide_outlined
+                            : Icons.keyboard_outlined,
+                        size: 16,
+                        color: widget.showShortcuts
+                            ? cs.primary
+                            : cs.onSurface.withValues(alpha: 0.72),
+                      ),
                     ),
                   ),
                 ),
@@ -2370,14 +2425,14 @@ class _EmptyStateState extends State<_EmptyState> {
               'Kriya',
               style: Theme.of(context).textTheme.headlineMedium?.copyWith(
                 fontWeight: FontWeight.w800,
-                color: cs.onSurface.withValues(alpha: 0.5),
+                color: cs.onSurface.withValues(alpha: 0.75),
               ),
             ),
             const SizedBox(height: 6),
             Text(
               'Open a file or folder to start editing',
               style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                color: cs.onSurface.withValues(alpha: 0.4),
+                color: cs.onSurface.withValues(alpha: 0.65),
               ),
             ),
             const SizedBox(height: 28),
@@ -2489,30 +2544,63 @@ class _EmptyStateState extends State<_EmptyState> {
 }
 
 
+class _AiToolbarBadge extends StatelessWidget {
+  const _AiToolbarBadge();
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.all(4),
+      decoration: BoxDecoration(
+        color: const Color(0xFF10B981).withValues(alpha: 0.15),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(
+          color: const Color(0xFF10B981).withValues(alpha: 0.35),
+          width: 1,
+        ),
+      ),
+      child: const Icon(
+        Icons.smart_toy_rounded,
+        color: Color(0xFF00E676),
+        size: 20,
+      ),
+    );
+  }
+}
+
 /// Prompts for a new file name. Shared by the editor toolbar and the empty state
 /// so both validate identically.
 Future<String?> _promptForNewFileName(BuildContext context) {
   return showDialog<String>(
     context: context,
-    builder: (_) => const _NewFileDialog(),
+    builder: (_) => const _TextPromptDialog(
+      title: 'New File',
+      hintText: 'filename.dart',
+      confirmLabel: 'Create',
+    ),
   );
 }
 
-/// Owns its own [TextEditingController].
-///
-/// The controller cannot be disposed by the caller as soon as `showDialog`
-/// returns: the route is still animating out and the [TextField] still has a
-/// dependency on it, which trips a framework assertion
-/// (`'_dependents.isEmpty': is not true`). Disposing inside the dialog's own
-/// `dispose` happens after the subtree is gone.
-class _NewFileDialog extends StatefulWidget {
-  const _NewFileDialog();
+class _TextPromptDialog extends StatefulWidget {
+  final String title;
+  final String hintText;
+  final String confirmLabel;
+  final TextInputType? keyboardType;
+  final bool Function(String)? validator;
+
+  const _TextPromptDialog({
+    required this.title,
+    required this.hintText,
+    required this.confirmLabel,
+    this.keyboardType,
+    this.validator,
+  });
 
   @override
-  State<_NewFileDialog> createState() => _NewFileDialogState();
+  State<_TextPromptDialog> createState() => _TextPromptDialogState();
 }
 
-class _NewFileDialogState extends State<_NewFileDialog> {
+class _TextPromptDialogState extends State<_TextPromptDialog> {
   final TextEditingController _controller = TextEditingController();
 
   @override
@@ -2521,18 +2609,23 @@ class _NewFileDialogState extends State<_NewFileDialog> {
     super.dispose();
   }
 
-  void _submit() => Navigator.of(context).pop(_controller.text.trim());
+  void _submit() {
+    final value = _controller.text.trim();
+    if (widget.validator != null && !widget.validator!(value)) return;
+    Navigator.of(context).pop(value);
+  }
 
   @override
   Widget build(BuildContext context) {
     return AlertDialog(
-      title: const Text('New File'),
+      title: Text(widget.title),
       content: TextField(
         controller: _controller,
+        keyboardType: widget.keyboardType,
         autofocus: true,
-        decoration: const InputDecoration(
-          hintText: 'filename.dart',
-          border: OutlineInputBorder(),
+        decoration: InputDecoration(
+          hintText: widget.hintText,
+          border: const OutlineInputBorder(),
         ),
         onSubmitted: (_) => _submit(),
       ),
@@ -2541,7 +2634,7 @@ class _NewFileDialogState extends State<_NewFileDialog> {
           onPressed: () => Navigator.of(context).pop(),
           child: const Text('Cancel'),
         ),
-        FilledButton(onPressed: _submit, child: const Text('Create')),
+        FilledButton(onPressed: _submit, child: Text(widget.confirmLabel)),
       ],
     );
   }

@@ -4,6 +4,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'obfuscated_strings.dart';
+
 /// What the runtime integrity check concluded.
 enum IntegrityVerdict {
   /// The APK carries one of the certificates this build expects.
@@ -74,7 +76,8 @@ class IntegrityReport {
 /// is detected, a blocking/warning dialog is displayed on app launch. Debug
 /// builds and unconfigured builds remain unaffected.
 class AppIntegrity {
-  static const MethodChannel _channel = MethodChannel('bcode.integrity');
+  static final MethodChannel _channel =
+      MethodChannel(SecurityStrings.integrityChannel);
 
   /// SHA-256 fingerprints of the certificates this build accepts, comma
   /// separated, uppercase hex. Inject with
@@ -112,7 +115,7 @@ class AppIntegrity {
     final Map<Object?, Object?>? reply;
     try {
       reply = await _channel.invokeMapMethod<Object?, Object?>(
-        'signingCertificates',
+        SecurityStrings.methodSigning,
       );
     } on PlatformException catch (e) {
       return IntegrityReport(
@@ -136,6 +139,16 @@ class AppIntegrity {
             .toList() ??
         const <String>[];
     final signerCount = (reply?['signerCount'] as num?)?.toInt() ?? signers.length;
+    final packageOk = reply?['packageOk'] as bool?;
+
+    if (packageOk == false) {
+      return IntegrityReport(
+        verdict: IntegrityVerdict.untrusted,
+        signers: signers,
+        signerCount: signerCount,
+        reason: 'installed package does not match ${SecurityStrings.packageId}',
+      );
+    }
 
     if (signers.isEmpty) {
       return IntegrityReport(

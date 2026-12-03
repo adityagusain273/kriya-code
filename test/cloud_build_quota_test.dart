@@ -2,18 +2,52 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:google_mobile_ads/google_mobile_ads.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart' as http_testing;
 import 'package:kriya_code/core/di.dart';
 import 'package:kriya_code/github/api_client.dart';
 import 'package:kriya_code/github/ui/cloud_build_sheet.dart';
+import 'package:kriya_code/monetization/ad_service.dart';
 import 'package:kriya_code/monetization/entitlement_service.dart';
 import 'package:kriya_code/monetization/license_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+class _QuotaFakeAdService implements AdService {
+  final AdOutcome outcome;
+  _QuotaFakeAdService(this.outcome);
+
+  @override
+  bool get isAdReady => true;
+
+  @override
+  Future<void> initialize() async {}
+
+  @override
+  void preloadRewardedAd() {}
+
+  @override
+  BannerAd? createMediumRectangleAd({
+    required void Function() onAdLoaded,
+    required void Function(LoadAdError error) onAdFailedToLoad,
+  }) =>
+      null;
+
+  @override
+  Future<AdOutcome> showRewardedAd({
+    required BuildContext context,
+    required String runtimeTitle,
+  }) async =>
+      outcome;
+}
+
 class FakeEntitlementService implements EntitlementService {
+  @override
   bool isPro;
   FakeEntitlementService({this.isPro = false});
+
+  @override
+  DateTime get effectiveNow => DateTime.now();
 
   @override
   Future<void> restore() async {}
@@ -83,6 +117,20 @@ void main() {
       expect(count, 0);
       expect(prefs.getString(CloudBuildSheet.cloudBuildQuotaDateKey),
           CloudBuildSheet.todayDateString());
+    });
+
+    test('getDailyBuildCount refuses clock rollback reset when saved date is in future', () async {
+      final tomorrow = DateTime.now().add(const Duration(days: 1));
+      final tomorrowStr = CloudBuildSheet.todayDateString(tomorrow);
+      SharedPreferences.setMockInitialValues({
+        CloudBuildSheet.cloudBuildQuotaDateKey: tomorrowStr,
+        CloudBuildSheet.cloudBuildQuotaCountKey: 2,
+      });
+      final prefs = await SharedPreferences.getInstance();
+
+      final count = await CloudBuildSheet.getDailyBuildCount(prefs);
+      expect(count, 2);
+      expect(prefs.getString(CloudBuildSheet.cloudBuildQuotaDateKey), tomorrowStr);
     });
   });
 
@@ -208,9 +256,54 @@ void main() {
       await tester.tap(button);
       await tester.pumpAndSettle();
 
+      expect(find.text('Daily Free Build Limit Reached'), findsOneWidget);
+      expect(find.text('Watch Ad (+1 Build)'), findsOneWidget);
+      expect(find.text('Upgrade to Pro'), findsOneWidget);
+      expect(dispatchCount, 0);
+
+      await tester.tap(find.text('Upgrade to Pro'));
+      await tester.pumpAndSettle();
+
       expect(find.text('B CODE PRO'), findsOneWidget);
       expect(find.text('Pro Semester Pass (₹49 / 6 Months)'), findsOneWidget);
       expect(dispatchCount, 0);
+
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump();
+    });
+
+    testWidgets('free tier user can watch rewarded ad for +1 build at limit',
+        (tester) async {
+      final today = CloudBuildSheet.todayDateString();
+      SharedPreferences.setMockInitialValues({
+        CloudBuildSheet.cloudBuildQuotaDateKey: today,
+        CloudBuildSheet.cloudBuildQuotaCountKey: 2,
+      });
+      sl.registerSingleton<EntitlementService>(FakeEntitlementService(isPro: false));
+      sl.registerSingleton<AdService>(_QuotaFakeAdService(AdOutcome.earnedReward));
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: Scaffold(
+            body: CloudBuildSheet(
+              token: 'token',
+              owner: 'owner',
+              repo: 'repo',
+              defaultBranch: 'main',
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.widgetWithText(FilledButton, 'Trigger Build'));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Watch Ad (+1 Build)'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+
+      expect(dispatchCount, 1);
 
       await tester.pumpWidget(const SizedBox());
       await tester.pump();

@@ -1,5 +1,6 @@
 package com.kriya.editor
 
+import android.app.ActivityManager
 import android.content.Context
 import android.content.pm.PackageManager
 import android.content.pm.Signature
@@ -20,6 +21,58 @@ import java.security.MessageDigest
 object IntegrityPlugin {
     private const val CHANNEL = "bcode.integrity"
 
+    private val nativeLoaded: Boolean = try {
+        System.loadLibrary("kriya_integrity")
+        true
+    } catch (_: UnsatisfiedLinkError) {
+        false
+    }
+
+    @JvmStatic
+    private external fun nativeInspect(context: Context): String
+
+    private data class NativeReport(
+        val available: Boolean,
+        val packageOk: Boolean,
+        val hooked: Boolean,
+        val signers: List<String>,
+    )
+
+    private fun inspectNative(context: Context): NativeReport {
+        if (!nativeLoaded) {
+            return NativeReport(
+                available = false,
+                packageOk = false,
+                hooked = false,
+                signers = emptyList(),
+            )
+        }
+        return try {
+            val raw = nativeInspect(context)
+            val parts = raw.split('|', limit = 3)
+            val pkgOk = parts.getOrNull(0) == "1"
+            val hooked = parts.getOrNull(1) == "1"
+            val signers = parts.getOrNull(2)
+                ?.split(',')
+                ?.map { it.trim() }
+                ?.filter { it.isNotEmpty() }
+                ?: emptyList()
+            NativeReport(
+                available = true,
+                packageOk = pkgOk,
+                hooked = hooked,
+                signers = signers,
+            )
+        } catch (_: Throwable) {
+            NativeReport(
+                available = false,
+                packageOk = false,
+                hooked = false,
+                signers = emptyList(),
+            )
+        }
+    }
+
     fun register(messenger: BinaryMessenger, context: Context) {
         val appContext = context.applicationContext
         MethodChannel(messenger, CHANNEL).setMethodCallHandler { call, result ->
@@ -33,6 +86,11 @@ object IntegrityPlugin {
                 }
                 "deviceId" -> {
                     try {
+                        val native = inspectNative(appContext)
+                        if (native.available && !native.packageOk) {
+                            result.error("INTEGRITY_FAILED", "Package identity mismatch", null)
+                            return@setMethodCallHandler
+                        }
                         val androidId = Settings.Secure.getString(appContext.contentResolver, Settings.Secure.ANDROID_ID) ?: "unknown"
                         val brand = Build.BRAND ?: ""
                         val model = Build.MODEL ?: ""
@@ -43,16 +101,43 @@ object IntegrityPlugin {
                         result.error("DEVICE_ID_UNAVAILABLE", e.message, null)
                     }
                 }
+                "deviceMemory" -> {
+                    try {
+                        val am = appContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+                        val info = ActivityManager.MemoryInfo()
+                        am?.getMemoryInfo(info)
+                        val totalRamMb = (info.totalMem / (1024L * 1024L)).toInt()
+                        val isLowRam = (am?.isLowRamDevice ?: false) || (totalRamMb in 1..2048)
+                        result.success(
+                            mapOf(
+                                "totalRamMb" to totalRamMb,
+                                "isLowRam" to isLowRam,
+                            ),
+                        )
+                    } catch (e: Exception) {
+                        result.error("MEMORY_UNAVAILABLE", e.message, null)
+                    }
+                }
                 else -> result.notImplemented()
             }
         }
     }
 
     private fun signingCertificates(context: Context): Map<String, Any> {
-        val signatures = signatures(context)
+        val kotlinSigners = signatures(context).map { sha256Hex(it.toByteArray()) }
+        val native = inspectNative(context)
+        val effectiveSigners = if (native.available && native.signers.isNotEmpty()) {
+            // If Kotlin-reported certs disagree with JNI-read certs, expose native certs.
+            if (native.signers != kotlinSigners) native.signers else kotlinSigners
+        } else {
+            kotlinSigners
+        }
         return mapOf(
-            "signers" to signatures.map { sha256Hex(it.toByteArray()) },
-            "signerCount" to signatures.size,
+            "signers" to effectiveSigners,
+            "signerCount" to effectiveSigners.size,
+            "packageOk" to native.packageOk,
+            "hooked" to native.hooked,
+            "nativeVerified" to native.available,
         )
     }
 

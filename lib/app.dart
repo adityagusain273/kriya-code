@@ -4,11 +4,16 @@ import 'editor/editor_page.dart';
 import 'onboarding/onboarding_page.dart';
 import 'settings/settings_store.dart';
 
-class BCodeApp extends StatelessWidget {
+class BCodeApp extends StatefulWidget {
   final SettingsStore settings;
 
   const BCodeApp({super.key, required this.settings});
 
+  @override
+  State<BCodeApp> createState() => _BCodeAppState();
+}
+
+class _BCodeAppState extends State<BCodeApp> {
   /// Built once. `ColorScheme.fromSeed` is the Material colour algorithm, and
   /// regenerating both schemes on every settings notification made dragging the
   /// font-size slider stutter.
@@ -26,20 +31,56 @@ class BCodeApp extends StatelessWidget {
     useMaterial3: true,
   );
 
+  late ThemeMode _themeMode;
+  late bool _onboardingComplete;
+
+  @override
+  void initState() {
+    super.initState();
+    _themeMode = widget.settings.themeMode;
+    _onboardingComplete = widget.settings.onboardingComplete;
+    widget.settings.addListener(_onSettingsChanged);
+  }
+
+  @override
+  void didUpdateWidget(covariant BCodeApp oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.settings, widget.settings)) {
+      oldWidget.settings.removeListener(_onSettingsChanged);
+      _themeMode = widget.settings.themeMode;
+      _onboardingComplete = widget.settings.onboardingComplete;
+      widget.settings.addListener(_onSettingsChanged);
+    }
+  }
+
+  void _onSettingsChanged() {
+    final nextTheme = widget.settings.themeMode;
+    final nextOnboarding = widget.settings.onboardingComplete;
+    if (nextTheme == _themeMode && nextOnboarding == _onboardingComplete) return;
+    setState(() {
+      _themeMode = nextTheme;
+      _onboardingComplete = nextOnboarding;
+    });
+  }
+
+  @override
+  void dispose() {
+    widget.settings.removeListener(_onSettingsChanged);
+    super.dispose();
+  }
+
   @override
   Widget build(BuildContext context) {
-    return AnimatedBuilder(
-      animation: settings,
-      builder: (context, _) => MaterialApp(
-        title: 'Kriya',
-        debugShowCheckedModeBanner: false,
-        themeMode: settings.themeMode,
-        theme: _lightTheme,
-        darkTheme: _darkTheme,
-        home: settings.onboardingComplete
-            ? const EditorPage()
-            : const OnboardingPage(),
-      ),
+    return MaterialApp(
+      restorationScopeId: 'kriya_app',
+      title: 'Kriya',
+      debugShowCheckedModeBanner: false,
+      themeMode: _themeMode,
+      theme: _lightTheme,
+      darkTheme: _darkTheme,
+      home: _onboardingComplete
+          ? const EditorPage()
+          : const OnboardingPage(),
     );
   }
 }

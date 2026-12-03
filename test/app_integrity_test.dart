@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kriya_code/core/security/app_integrity.dart';
+import 'package:kriya_code/core/security/obfuscated_strings.dart';
 
 const _channel = MethodChannel('bcode.integrity');
 
@@ -265,6 +266,37 @@ void main() {
       await tester.tap(find.text('Exit App'));
       await tester.pump();
       expect(exited, isTrue);
+    });
+  });
+
+  group('Native package check & obfuscated constants', () {
+    tearDown(removeHandler);
+
+    test('reports untrusted when native packageOk is false even if signer matches', () async {
+      respondWith(
+        (_) => <String, Object?>{
+          'signers': <String>[_signerA],
+          'signerCount': 1,
+          'packageOk': false,
+        },
+      );
+
+      final report = await AppIntegrity.check(expected: <String>[_signerA]);
+      expect(report.verdict, IntegrityVerdict.untrusted);
+      expect(report.isRepackaged, isTrue);
+      expect(report.reason, contains('com.kriya.editor'));
+    });
+
+    test('SecurityStrings XOR decoding restores exact constants', () {
+      expect(SecurityStrings.integrityChannel, 'bcode.integrity');
+      expect(SecurityStrings.packageId, 'com.kriya.editor');
+      expect(SecurityStrings.methodSigning, 'signingCertificates');
+      expect(SecurityStrings.methodDeviceId, 'deviceId');
+      expect(SecurityStrings.methodDeviceMemory, 'deviceMemory');
+      expect(
+        SecurityStrings.defaultBotUrl,
+        'https://bcode-pro-telegram-bot-jyx2.onrender.com',
+      );
     });
   });
 }

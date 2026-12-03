@@ -6,6 +6,7 @@ class HighlightEngine {
   final _packs = <String, LanguagePack>{};
   final _extMap = <String, LanguagePack>{};
   final _deferredLoaders = <String, Future<LanguagePack> Function()>{};
+  final _deferredExtMap = <String, String>{};
 
   void register(LanguagePack pack) {
     _packs[pack.id] = pack;
@@ -21,12 +22,22 @@ class HighlightEngine {
 
   void unregister(String id) {
     final pack = _packs.remove(id);
-    if (pack == null) return;
-    _extMap.removeWhere((_, value) => identical(value, pack));
+    if (pack != null) {
+      _extMap.removeWhere((_, value) => identical(value, pack));
+    }
+    _deferredLoaders.remove(id);
+    _deferredExtMap.removeWhere((_, langId) => langId == id);
   }
 
-  void registerDeferred(String languageId, Future<LanguagePack> Function() loader) {
+  void registerDeferred(
+    String languageId,
+    Future<LanguagePack> Function() loader, {
+    List<String> fileExtensions = const [],
+  }) {
     _deferredLoaders[languageId] = loader;
+    for (final ext in fileExtensions) {
+      _deferredExtMap[ext.toLowerCase()] = languageId;
+    }
   }
 
   Future<LanguagePack?> _loadIfNeeded(String? languageId) async {
@@ -35,6 +46,7 @@ class HighlightEngine {
     final loader = _deferredLoaders[languageId];
     if (loader == null) return null;
     _deferredLoaders.remove(languageId);
+    _deferredExtMap.removeWhere((_, id) => id == languageId);
     final pack = await loader();
     register(pack);
     return pack;
@@ -48,11 +60,18 @@ class HighlightEngine {
     final ext = fileName.substring(dot + 1).toLowerCase();
     if (_extMap.containsKey(ext)) return _extMap[ext]!;
 
+    final deferredLangId = _deferredExtMap[ext];
+    if (deferredLangId != null) {
+      return _loadIfNeeded(deferredLangId);
+    }
+
+    // Legacy fallback for callers of registerDeferred() that omitted fileExtensions.
     for (final entry in _deferredLoaders.entries.toList()) {
+      if (_deferredExtMap.containsValue(entry.key)) continue;
       final pack = await entry.value();
       _deferredLoaders.remove(entry.key);
-      if (pack.fileExtensions.contains(ext)) {
-        register(pack);
+      register(pack);
+      if (pack.fileExtensions.any((e) => e.toLowerCase() == ext)) {
         return pack;
       }
     }

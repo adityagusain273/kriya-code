@@ -53,6 +53,11 @@ class MainActivity : FlutterActivity() {
         registerSafChannel(flutterEngine.dartExecutor.binaryMessenger)
     }
 
+    override fun onDestroy() {
+        TermuxPlugin.detachActivity(this)
+        super.onDestroy()
+    }
+
     /**
      * The Dart-side workspace root.
      *

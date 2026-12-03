@@ -1,6 +1,4 @@
-import 'dart:async';
 import 'package:flutter/material.dart';
-import 'package:google_mobile_ads/google_mobile_ads.dart';
 
 import '../core/di.dart';
 import 'ad_service.dart';
@@ -9,9 +7,95 @@ import 'pro_paywall_sheet.dart';
 
 export 'mission_banner.dart';
 
-/// Checks if [runtimeId] is unlocked. If not, presents the Duolingo-style in-app
-/// ad break banner with countdown timer, watery-eyes emoji, and Go Ad Free paywall link.
-/// Returns true once unlocked.
+enum _GateDialogAction { dismiss, retry, upgrade }
+
+/// Respectful prompt shown when DNS/VPN/host ad blocking interferes with
+/// Rewarded Ad loading. Returns `true` if the user chose Retry or upgraded to Pro.
+Future<bool> showAdBlockerDetectedDialog(BuildContext context) async {
+  final action = await showDialog<_GateDialogAction>(
+    context: context,
+    barrierDismissible: true,
+    builder: (ctx) => AlertDialog(
+      icon: const Icon(
+        Icons.volunteer_activism_rounded,
+        color: Color(0xFF4FC3F7),
+        size: 32,
+      ),
+      title: const Text('Please Disable Your Ad Blocker'),
+      content: const Text(
+        'Ads help keep Kriya Code free and accessible for students who cannot '
+        'afford laptops or paid plans.\n\n'
+        'Please pause your ad blocker, VPN filter, or Private DNS for Kriya Code '
+        'and tap Retry — or upgrade to Kriya Pro to unlock everything ad-free.',
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(ctx).pop(_GateDialogAction.dismiss),
+          child: const Text('Cancel'),
+        ),
+        OutlinedButton(
+          onPressed: () => Navigator.of(ctx).pop(_GateDialogAction.retry),
+          child: const Text('Retry'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.of(ctx).pop(_GateDialogAction.upgrade),
+          child: const Text('Upgrade to Pro'),
+        ),
+      ],
+    ),
+  );
+
+  if (action == _GateDialogAction.retry) return true;
+  if (action == _GateDialogAction.upgrade && context.mounted) {
+    return showProPaywallSheet(context);
+  }
+  return false;
+}
+
+Future<bool> _showOfflineRequiredDialog(
+  BuildContext context,
+  String title,
+) async {
+  final action = await showDialog<_GateDialogAction>(
+    context: context,
+    barrierDismissible: true,
+    builder: (ctx) => AlertDialog(
+      icon: const Icon(
+        Icons.wifi_off_rounded,
+        color: Color(0xFFFFB74D),
+        size: 32,
+      ),
+      title: const Text('Internet Connection Required'),
+      content: Text(
+        'Connect to Wi-Fi or mobile data to watch a short sponsor video and '
+        'unlock $title — or upgrade to Kriya Pro for instant offline access anytime.',
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(ctx).pop(_GateDialogAction.dismiss),
+          child: const Text('Cancel'),
+        ),
+        OutlinedButton(
+          onPressed: () => Navigator.of(ctx).pop(_GateDialogAction.retry),
+          child: const Text('Retry'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.of(ctx).pop(_GateDialogAction.upgrade),
+          child: const Text('Upgrade to Pro'),
+        ),
+      ],
+    ),
+  );
+
+  if (action == _GateDialogAction.retry) return true;
+  if (action == _GateDialogAction.upgrade && context.mounted) {
+    return showProPaywallSheet(context);
+  }
+  return false;
+}
+
+/// Checks if [runtimeId] is unlocked. If not, requires completing a Rewarded Ad
+/// (with an explicit ad-blocker / offline check) or Pro upgrade.
 Future<bool> ensureRuntimeUnlocked(
   BuildContext context, {
   required String runtimeId,
@@ -31,16 +115,15 @@ Future<bool> ensureRuntimeUnlocked(
     builder: (ctx) => DuolingoAdUnlockSheet(
       runtimeId: runtimeId,
       title: runtimeTitle,
-      actionLabel: 'Continue & Download $runtimeTitle',
+      actionLabel: 'Watch Short Ad & Unlock $runtimeTitle',
     ),
   );
 
   return unlocked ?? false;
 }
 
-/// Checks if [extensionId] is unlocked. If not, presents the Duolingo-style in-app
-/// ad break banner. If [runtimeId] is provided, unlocks both the extension and runtime.
-/// Returns true once unlocked.
+/// Checks if [extensionId] is unlocked. If not, requires completing a Rewarded Ad
+/// (and if [runtimeId] is provided, unlocks both extension and runtime).
 Future<bool> ensureExtensionUnlocked(
   BuildContext context, {
   required String extensionId,
@@ -62,11 +145,63 @@ Future<bool> ensureExtensionUnlocked(
       extensionId: extensionId,
       runtimeId: runtimeId,
       title: extensionTitle,
-      actionLabel: 'Continue & Install $extensionTitle',
+      actionLabel: 'Watch Short Ad & Install $extensionTitle',
     ),
   );
 
   return unlocked ?? false;
+}
+
+/// Prompts the user to watch a Rewarded Ad to grant extra daily quota
+/// (e.g., +1 Cloud Build or +3 AI Prompts). Returns `true` only on completed
+/// reward or Pro upgrade.
+Future<bool> unlockExtraQuotaWithAd(
+  BuildContext context, {
+  required String rewardTitle,
+}) async {
+  final entitlements =
+      sl.isRegistered<EntitlementService>() ? sl<EntitlementService>() : null;
+  if (entitlements?.isPro ?? false) return true;
+  if (!sl.isRegistered<AdService>()) return false;
+
+  final adService = sl<AdService>();
+  while (true) {
+    if (!context.mounted) return false;
+    final outcome = await adService.showRewardedAd(
+      context: context,
+      runtimeTitle: rewardTitle,
+    );
+    if (!context.mounted) return false;
+
+    switch (outcome) {
+      case AdOutcome.earnedReward:
+        return true;
+      case AdOutcome.adBlocked:
+        final retryOrPro = await showAdBlockerDetectedDialog(context);
+        if (!context.mounted) return false;
+        if (entitlements?.isPro ?? false) return true;
+        if (!retryOrPro) return false;
+      case AdOutcome.offline:
+        final retryOrPro = await _showOfflineRequiredDialog(context, rewardTitle);
+        if (!context.mounted) return false;
+        if (entitlements?.isPro ?? false) return true;
+        if (!retryOrPro) return false;
+      case AdOutcome.failedGracefully:
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('No sponsor video available right now. Try again shortly.'),
+          ),
+        );
+        return false;
+      case AdOutcome.cancelled:
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Finish watching the sponsor video to earn $rewardTitle.'),
+          ),
+        );
+        return false;
+    }
+  }
 }
 
 class DuolingoAdUnlockSheet extends StatefulWidget {
@@ -74,7 +209,6 @@ class DuolingoAdUnlockSheet extends StatefulWidget {
   final String? extensionId;
   final String title;
   final String? actionLabel;
-  final int initialCountdownSeconds;
 
   const DuolingoAdUnlockSheet({
     super.key,
@@ -83,7 +217,6 @@ class DuolingoAdUnlockSheet extends StatefulWidget {
     String? runtimeTitle,
     String? title,
     this.actionLabel,
-    this.initialCountdownSeconds = 6,
   }) : title = title ?? runtimeTitle ?? '';
 
   String get runtimeTitle => title;
@@ -93,133 +226,110 @@ class DuolingoAdUnlockSheet extends StatefulWidget {
 }
 
 class _DuolingoAdUnlockSheetState extends State<DuolingoAdUnlockSheet> {
-  BannerAd? _bannerAd;
-  bool _isAdLoaded = false;
-  bool _adFailed = false;
-
-  late int _remainingSeconds;
-  bool _isUnlocked = false;
-  Timer? _countdownTimer;
+  bool _busy = false;
+  String? _statusMessage;
 
   @override
   void initState() {
     super.initState();
-    _remainingSeconds = widget.initialCountdownSeconds;
-    _startCountdown();
-    _loadBannerAd();
-  }
-
-  void _startCountdown() {
-    if (_remainingSeconds <= 0) {
-      _onRewardEarned();
-      return;
-    }
-    _countdownTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
-      if (!mounted) {
-        timer.cancel();
-        return;
-      }
-      if (_remainingSeconds > 1) {
-        setState(() {
-          _remainingSeconds--;
-        });
-      } else {
-        timer.cancel();
-        _onRewardEarned();
-      }
-    });
-  }
-
-  Future<void> _onRewardEarned() async {
-    if (_isAdLoaded && !_adFailed && sl.isRegistered<EntitlementService>()) {
-      final entitlements = sl<EntitlementService>();
-      if (widget.runtimeId != null) {
-        await entitlements.unlockRuntime(widget.runtimeId!);
-      }
-      if (widget.extensionId != null) {
-        await entitlements.unlockExtension(widget.extensionId!);
-      }
-    }
-    if (!mounted) return;
-    setState(() {
-      _remainingSeconds = 0;
-      _isUnlocked = true;
-    });
-  }
-
-  void _loadBannerAd() {
-    try {
-      if (!sl.isRegistered<AdService>()) {
-        _setAdFailed();
-        return;
-      }
-      final adService = sl<AdService>();
-      final banner = adService.createMediumRectangleAd(
-        onAdLoaded: () {
-          if (mounted) {
-            setState(() {
-              _isAdLoaded = true;
-              _adFailed = false;
-            });
-          }
-        },
-        onAdFailedToLoad: (error) {
-          _setAdFailed();
-        },
-      );
-
-      if (banner != null) {
-        _bannerAd = banner;
-        banner.load();
-      } else {
-        _setAdFailed();
-      }
-    } catch (e) {
-      debugPrint('Ad load exception: $e');
-      _setAdFailed();
+    if (sl.isRegistered<AdService>()) {
+      sl<AdService>().preloadRewardedAd();
     }
   }
 
-  void _setAdFailed() {
-    if (mounted) {
-      setState(() {
-        _isAdLoaded = false;
-        _adFailed = true;
-      });
-    } else {
-      _isAdLoaded = false;
-      _adFailed = true;
+  Future<void> _persistEarnedUnlock() async {
+    if (!sl.isRegistered<EntitlementService>()) return;
+    final entitlements = sl<EntitlementService>();
+    if (widget.runtimeId != null) {
+      await entitlements.unlockRuntime(widget.runtimeId!);
+    }
+    if (widget.extensionId != null) {
+      await entitlements.unlockExtension(widget.extensionId!);
     }
   }
 
-  Future<void> _handleCloseTap() async {
-    if (_isUnlocked) {
+  Future<void> _handleWatchAd() async {
+    if (_busy) return;
+    final entitlements =
+        sl.isRegistered<EntitlementService>() ? sl<EntitlementService>() : null;
+    if (entitlements?.isPro ?? false) {
       Navigator.of(context).pop(true);
       return;
     }
+    if (!sl.isRegistered<AdService>()) {
+      setState(() => _statusMessage = 'Sponsor video service unavailable.');
+      return;
+    }
 
-    final leave = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Leave without unlocking?'),
-        content: Text(
-          'Wait $_remainingSeconds more seconds to unlock ${widget.runtimeTitle} 🥺',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text('Leave'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(ctx).pop(false),
-            child: const Text('Keep Watching'),
-          ),
-        ],
-      ),
-    );
+    setState(() {
+      _busy = true;
+      _statusMessage = null;
+    });
 
-    if (leave == true && mounted) {
-      Navigator.of(context).pop(false);
+    try {
+      while (true) {
+        if (!mounted) return;
+        if (!_busy) {
+          setState(() => _busy = true);
+        }
+        final outcome = await sl<AdService>().showRewardedAd(
+          context: context,
+          runtimeTitle: widget.title,
+        );
+        if (!mounted) return;
+        setState(() => _busy = false);
+
+        switch (outcome) {
+          case AdOutcome.earnedReward:
+            await _persistEarnedUnlock();
+            if (mounted) Navigator.of(context).pop(true);
+            return;
+          case AdOutcome.failedGracefully:
+            // Verified online & unblocked, but AdMob had no fill for this request.
+            // Allow this single download without permanently unlocking the item.
+            if (mounted) Navigator.of(context).pop(true);
+            return;
+          case AdOutcome.adBlocked:
+            final retryOrPro = await showAdBlockerDetectedDialog(context);
+            if (!mounted) return;
+            if (entitlements?.isPro ?? false) {
+              Navigator.of(context).pop(true);
+              return;
+            }
+            if (!retryOrPro) {
+              setState(
+                () => _statusMessage =
+                    'Please disable your ad blocker and try again, or Go Ad-Free.',
+              );
+              return;
+            }
+          case AdOutcome.offline:
+            final retryOrPro =
+                await _showOfflineRequiredDialog(context, widget.title);
+            if (!mounted) return;
+            if (entitlements?.isPro ?? false) {
+              Navigator.of(context).pop(true);
+              return;
+            }
+            if (!retryOrPro) {
+              setState(
+                () => _statusMessage =
+                    'Internet connection required to load the sponsor video.',
+              );
+              return;
+            }
+          case AdOutcome.cancelled:
+            setState(
+              () => _statusMessage =
+                  'Watch the full sponsor video to unlock ${widget.title}.',
+            );
+            return;
+        }
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _busy = false);
+      }
     }
   }
 
@@ -228,13 +338,6 @@ class _DuolingoAdUnlockSheetState extends State<DuolingoAdUnlockSheet> {
     if (boughtPro && mounted) {
       Navigator.of(context).pop(true);
     }
-  }
-
-  @override
-  void dispose() {
-    _countdownTimer?.cancel();
-    _bannerAd?.dispose();
-    super.dispose();
   }
 
   @override
@@ -248,7 +351,7 @@ class _DuolingoAdUnlockSheetState extends State<DuolingoAdUnlockSheet> {
           width: 1,
         ),
       ),
-      padding: const EdgeInsets.fromLTRB(12, 12, 12, 24),
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
       child: SafeArea(
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -268,16 +371,11 @@ class _DuolingoAdUnlockSheetState extends State<DuolingoAdUnlockSheet> {
             Row(
               children: [
                 IconButton(
-                  icon: Icon(
-                    _isUnlocked ? Icons.close_rounded : Icons.close_rounded,
-                    color: _isUnlocked ? Colors.white : Colors.white60,
-                  ),
-                  tooltip: _isUnlocked ? 'Close and proceed' : 'Cancel ad',
-                  onPressed: _handleCloseTap,
-                  padding: EdgeInsets.zero,
-                  constraints: const BoxConstraints(),
+                  icon: const Icon(Icons.close_rounded, color: Colors.white70),
+                  tooltip: 'Close',
+                  onPressed:
+                      _busy ? null : () => Navigator.of(context).pop(false),
                 ),
-                const SizedBox(width: 4),
                 const Expanded(
                   child: Text(
                     'Advertising helps keep Kriya free 🥺',
@@ -285,94 +383,107 @@ class _DuolingoAdUnlockSheetState extends State<DuolingoAdUnlockSheet> {
                     style: TextStyle(
                       color: Colors.white,
                       fontWeight: FontWeight.bold,
-                      fontSize: 13,
+                      fontSize: 14,
                     ),
                   ),
                 ),
-                const SizedBox(width: 4),
-                if (!_isUnlocked)
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF1A2330),
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(color: const Color(0xFF2D3C4F)),
-                    ),
-                    child: Text(
-                      '${_remainingSeconds}s',
-                      style: const TextStyle(
-                        color: Color(0xFF4FC3F7),
-                        fontWeight: FontWeight.bold,
-                        fontSize: 12,
-                      ),
-                    ),
-                  )
-                else
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF00E676).withValues(alpha: 0.15),
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: const Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(Icons.check_circle_rounded,
-                            color: Color(0xFF00E676), size: 14),
-                        SizedBox(width: 4),
-                        Text(
-                          'Unlocked',
-                          style: TextStyle(
-                            color: Color(0xFF00E676),
-                            fontWeight: FontWeight.bold,
-                            fontSize: 11,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
+                const SizedBox(width: 48),
               ],
             ),
-            const SizedBox(height: 16),
-            Center(
-              child: Container(
-                width: 300,
-                height: 250,
-                decoration: BoxDecoration(
-                  color: const Color(0xFF18202A),
-                  borderRadius: BorderRadius.circular(16),
-                  border: Border.all(color: const Color(0xFF263342)),
-                ),
-                clipBehavior: Clip.antiAlias,
-                child: _buildAdContent(),
+            const SizedBox(height: 12),
+            Container(
+              padding: const EdgeInsets.all(20),
+              decoration: BoxDecoration(
+                color: const Color(0xFF18202A),
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: const Color(0xFF263342)),
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF4FC3F7).withValues(alpha: 0.14),
+                      shape: BoxShape.circle,
+                    ),
+                    child: const Icon(
+                      Icons.play_circle_filled_rounded,
+                      color: Color(0xFF4FC3F7),
+                      size: 36,
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  Text(
+                    'Unlock ${widget.title}',
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontWeight: FontWeight.bold,
+                      fontSize: 16,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    'Watch one short sponsor video to unlock ${widget.title} for future offline runs — or upgrade to Kriya Pro for instant ad-free access.',
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      color: Colors.white70,
+                      fontSize: 13,
+                      height: 1.4,
+                    ),
+                  ),
+                  if (_statusMessage != null) ...[
+                    const SizedBox(height: 12),
+                    Text(
+                      _statusMessage!,
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        color: Color(0xFFFFB74D),
+                        fontSize: 12,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ],
+                ],
               ),
             ),
             const SizedBox(height: 16),
-            if (_isUnlocked)
-              FilledButton.icon(
-                icon: const Icon(Icons.download_rounded),
-                label: Text(widget.actionLabel ?? 'Continue & Download ${widget.title}'),
-                style: FilledButton.styleFrom(
-                  minimumSize: const Size.fromHeight(48),
-                  backgroundColor: const Color(0xFF4FC3F7),
-                  foregroundColor: Colors.black,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(14),
-                  ),
-                  textStyle: const TextStyle(
-                    fontWeight: FontWeight.bold,
-                    fontSize: 15,
-                  ),
-                ),
-                onPressed: () => Navigator.of(context).pop(true),
+            FilledButton.icon(
+              icon: _busy
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: Colors.black,
+                      ),
+                    )
+                  : const Icon(Icons.ondemand_video_rounded),
+              label: Text(
+                widget.actionLabel ?? 'Watch Short Ad & Unlock ${widget.title}',
               ),
-            if (_isUnlocked) const SizedBox(height: 8),
+              style: FilledButton.styleFrom(
+                minimumSize: const Size.fromHeight(48),
+                backgroundColor: const Color(0xFF4FC3F7),
+                foregroundColor: Colors.black,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                textStyle: const TextStyle(
+                  fontWeight: FontWeight.bold,
+                  fontSize: 14,
+                ),
+              ),
+              onPressed: _busy ? null : _handleWatchAd,
+            ),
+            const SizedBox(height: 8),
             TextButton(
               style: TextButton.styleFrom(
-                minimumSize: const Size.fromHeight(40),
+                minimumSize: const Size.fromHeight(44),
                 foregroundColor: const Color(0xFF00E676),
               ),
-              onPressed: _handleGoAdFree,
+              onPressed: _busy ? null : _handleGoAdFree,
               child: const Text(
                 'GO AD FREE',
                 style: TextStyle(
@@ -384,84 +495,6 @@ class _DuolingoAdUnlockSheetState extends State<DuolingoAdUnlockSheet> {
             ),
           ],
         ),
-      ),
-    );
-  }
-
-  Widget _buildAdContent() {
-    if (_isAdLoaded && _bannerAd != null) {
-      return SizedBox(
-        width: 300,
-        height: 250,
-        child: AdWidget(ad: _bannerAd!),
-      );
-    }
-
-    if (_adFailed) {
-      return Padding(
-        padding: const EdgeInsets.all(20),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Container(
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: const Color(0xFF00E676).withValues(alpha: 0.15),
-                shape: BoxShape.circle,
-              ),
-              child: const Icon(
-                Icons.volunteer_activism_rounded,
-                color: Color(0xFF00E676),
-                size: 32,
-              ),
-            ),
-            const SizedBox(height: 12),
-            const Text(
-              'Supporting student coders',
-              style: TextStyle(
-                color: Colors.white,
-                fontWeight: FontWeight.bold,
-                fontSize: 15,
-              ),
-            ),
-            const SizedBox(height: 6),
-            Text(
-              _isUnlocked
-                  ? 'Sponsored ads offline. ${widget.title} unlocked for this download!'
-                  : 'Sponsored ads offline. ${widget.title} unlocks for this download once timer ends.',
-              textAlign: TextAlign.center,
-              style: const TextStyle(
-                color: Colors.white70,
-                fontSize: 12,
-                height: 1.35,
-              ),
-            ),
-          ],
-        ),
-      );
-    }
-
-    return const Center(
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          SizedBox(
-            width: 28,
-            height: 28,
-            child: CircularProgressIndicator(
-              strokeWidth: 2.5,
-              color: Color(0xFF4FC3F7),
-            ),
-          ),
-          SizedBox(height: 12),
-          Text(
-            'Loading sponsor ad…',
-            style: TextStyle(
-              color: Colors.white60,
-              fontSize: 13,
-            ),
-          ),
-        ],
       ),
     );
   }

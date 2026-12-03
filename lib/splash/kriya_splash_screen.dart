@@ -56,19 +56,21 @@ class _KriyaSplashScreenState extends State<KriyaSplashScreen>
       ),
     );
 
-    _animController.repeat(reverse: true);
+    _animController.forward();
     _startInitialization();
   }
 
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (MediaQuery.maybeDisableAnimationsOf(context) == true) {
+      _animController.value = 1.0;
+    }
+  }
+
   Future<void> _startInitialization() async {
-    final stopwatch = Stopwatch()..start();
     try {
       await widget.onBootstrap();
-      final elapsed = stopwatch.elapsedMilliseconds;
-      // Guarantee at least 800ms of smooth animation display so it doesn't flicker
-      if (elapsed < 800) {
-        await Future.delayed(Duration(milliseconds: 800 - elapsed));
-      }
       if (mounted) {
         setState(() {
           _isInitialized = true;
@@ -124,13 +126,16 @@ class _KriyaSplashScreenState extends State<KriyaSplashScreen>
   }
 
   Widget _buildSplashContent(BuildContext context) {
-    return MaterialApp(
+    return MediaQuery.fromView(
       key: const ValueKey('splash_view'),
-      debugShowCheckedModeBanner: false,
-      theme: ThemeData.dark(),
-      home: Scaffold(
-        backgroundColor: const Color(0xFF070A0F),
-        body: Stack(
+      view: View.of(context),
+      child: Directionality(
+        textDirection: TextDirection.ltr,
+        child: Theme(
+          data: ThemeData.dark(),
+          child: Material(
+            color: const Color(0xFF070A0F),
+            child: Stack(
           children: [
             // Ambient subtle background gradient
             Positioned.fill(
@@ -285,6 +290,8 @@ class _KriyaSplashScreenState extends State<KriyaSplashScreen>
           ],
         ),
       ),
+    ),
+    ),
     );
   }
 }

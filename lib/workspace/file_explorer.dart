@@ -68,13 +68,27 @@ class FileExplorer extends StatefulWidget {
   @override
   State<FileExplorer> createState() => _FileExplorerState();
 }
+class _VisibleEntry {
+  final FsEntry entry;
+  final int depth;
+  final String relativePath;
+
+  const _VisibleEntry({
+    required this.entry,
+    required this.depth,
+    required this.relativePath,
+  });
+}
+
 class _FileExplorerState extends State<FileExplorer> {
   late Future<List<FsEntry>> _rootFuture;
   late final Set<String> _expandedDirs =
       widget.prefs?.loadExpanded() ?? <String>{};
+  final Map<String, List<FsEntry>> _childrenCache = {};
+  List<FsEntry> _rootEntries = const [];
+  List<_VisibleEntry> _flatRows = const [];
   late bool _showHidden;
   String? _selectedDir;
-  int _reloadGen = 0;
   final _refreshKey = GlobalKey<RefreshIndicatorState>();
 
   @override
@@ -82,7 +96,7 @@ class _FileExplorerState extends State<FileExplorer> {
     super.initState();
     _showHidden = widget.prefs?.loadShowHidden() ?? false;
     widget.fs.showHidden = _showHidden;
-    _rootFuture = _loadRoot();
+    _rootFuture = _loadTree();
     widget.controller?.addListener(_onRevealRequested);
   }
 
@@ -121,22 +135,57 @@ class _FileExplorerState extends State<FileExplorer> {
     _reload(refresh: true);
   }
 
-  Future<List<FsEntry>> _loadRoot({bool refresh = false}) async {
+  void _rebuildFlatRows() {
+    final out = <_VisibleEntry>[];
+    void visit(List<FsEntry> entries, int depth) {
+      for (final entry in entries) {
+        final rel = widget.fs.relativeToRoot(entry.path);
+        out.add(_VisibleEntry(entry: entry, depth: depth, relativePath: rel));
+        if (entry.isDirectory && _expandedDirs.contains(rel)) {
+          final children = _childrenCache[rel];
+          if (children != null && children.isNotEmpty) {
+            visit(children, depth + 1);
+          }
+        }
+      }
+    }
+    visit(_rootEntries, 0);
+    _flatRows = out;
+  }
+
+  Future<List<FsEntry>> _loadTree({bool refresh = false}) async {
     _pruneMissing();
     final selected = _selectedDir;
     if (selected != null && !widget.fs.exists(selected)) {
       _selectedDir = null;
     }
-    return widget.fs.list('.', refresh: refresh);
+    if (refresh) _childrenCache.clear();
+    final expandedSnapshot = _expandedDirs.toList();
+    late List<FsEntry> rootEntries;
+    await Future.wait([
+      widget.fs.list('.', refresh: refresh).then((entries) {
+        rootEntries = entries;
+      }),
+      ...expandedSnapshot.map((rel) async {
+        try {
+          _childrenCache[rel] = await widget.fs.list(rel, refresh: refresh);
+        } catch (_) {
+          _childrenCache.remove(rel);
+        }
+      }),
+    ]);
+    _rootEntries = rootEntries;
+    _rebuildFlatRows();
+    return rootEntries;
   }
 
   Future<void> _reload({bool refresh = false}) async {
-    final future = _loadRoot(refresh: refresh);
+    final future = _loadTree(refresh: refresh);
     setState(() {
-      _reloadGen++;
       _rootFuture = future;
     });
     await future;
+    if (mounted) setState(() {});
   }
 
   void _selectDir(String relativePath) {
@@ -154,28 +203,46 @@ class _FileExplorerState extends State<FileExplorer> {
         .toList();
     if (removed.isEmpty) return;
     _expandedDirs.removeAll(removed);
+    for (final rel in removed) {
+      _childrenCache.remove(rel);
+    }
     widget.prefs?.saveExpanded(_expandedDirs);
   }
 
-  void _onToggleDir(String relativePath, bool expanded) {
+  Future<void> _onToggleDir(String relativePath, bool expanded) async {
     if (expanded) {
       _expandedDirs.add(relativePath);
     } else {
       _expandedDirs.remove(relativePath);
     }
     widget.prefs?.saveExpanded(_expandedDirs);
+    if (expanded) {
+      try {
+        _childrenCache[relativePath] =
+            await widget.fs.list(relativePath, refresh: true);
+        if (_expandedDirs.length > 1) {
+          final prefix = '$relativePath/';
+          final nested =
+              _expandedDirs.where((d) => d.startsWith(prefix)).toList();
+          if (nested.isNotEmpty) {
+            await Future.wait(nested.map((rel) async {
+              try {
+                _childrenCache[rel] =
+                    await widget.fs.list(rel, refresh: true);
+              } catch (_) {}
+            }));
+          }
+        }
+      } catch (_) {}
+    }
+    if (!mounted) return;
+    setState(_rebuildFlatRows);
   }
 
   @override
   Widget build(BuildContext context) {
-    return ListenableBuilder(
-      listenable: Listenable.merge([
-        sl<ExtensionInstallStore>(),
-        if (widget.controller != null) widget.controller!,
-      ]),
-      builder: (context, _) {
-        return Scaffold(
-          backgroundColor: Colors.transparent,
+    return Scaffold(
+      backgroundColor: Colors.transparent,
       appBar: AppBar(
         title: const Text('Explorer', style: TextStyle(fontSize: 14)),
         automaticallyImplyLeading: false,
@@ -213,123 +280,153 @@ class _FileExplorerState extends State<FileExplorer> {
           ),
         ],
       ),
-      body: RefreshIndicator(
-        key: _refreshKey,
-        onRefresh: () => _reload(refresh: true),
-        child: Column(
-        children: [
-          if (_selectedDir != null)
-            _TargetBar(target: _selectedDir!, onClear: _clearSelection),
-          Expanded(
-            child: FutureBuilder<List<FsEntry>>(
-              future: _rootFuture,
-              builder: (context, snap) {
-                if (snap.hasError) {
-                  return Center(
-                    child: Padding(
-                      padding: const EdgeInsets.all(24),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(Icons.error_outline, size: 48, color: Colors.red.shade300),
-                          const SizedBox(height: 12),
-                          Text(
-                            'Failed to load files',
-                            style: TextStyle(fontSize: 14, color: Colors.red.shade300),
+      body: ListenableBuilder(
+        listenable: Listenable.merge([
+          sl<ExtensionInstallStore>(),
+          if (widget.controller != null) widget.controller!,
+        ]),
+        builder: (context, _) {
+          return RefreshIndicator(
+            key: _refreshKey,
+            onRefresh: () => _reload(refresh: true),
+            child: Column(
+              children: [
+                if (_selectedDir != null)
+                  _TargetBar(target: _selectedDir!, onClear: _clearSelection),
+                Expanded(
+                  child: FutureBuilder<List<FsEntry>>(
+                    future: _rootFuture,
+                    builder: (context, snap) {
+                      if (snap.hasError) {
+                        return Center(
+                          child: Padding(
+                            padding: const EdgeInsets.all(24),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(Icons.error_outline,
+                                    size: 48, color: Colors.red.shade300),
+                                const SizedBox(height: 12),
+                                Text(
+                                  'Failed to load files',
+                                  style: TextStyle(
+                                      fontSize: 14, color: Colors.red.shade300),
+                                ),
+                                const SizedBox(height: 4),
+                                Text(
+                                  '${snap.error}',
+                                  textAlign: TextAlign.center,
+                                  style: const TextStyle(
+                                      fontSize: 11, color: Colors.white54),
+                                ),
+                                const SizedBox(height: 12),
+                                FilledButton.tonal(
+                                  onPressed: () => _reload(refresh: true),
+                                  child: const Text('Retry'),
+                                ),
+                              ],
+                            ),
                           ),
-                          const SizedBox(height: 4),
-                          Text(
-                            '${snap.error}',
-                            textAlign: TextAlign.center,
-                            style: const TextStyle(fontSize: 11, color: Colors.white54),
+                        );
+                      }
+                      if (!snap.hasData) {
+                        return const Center(child: CircularProgressIndicator());
+                      }
+                      if (_flatRows.isEmpty) {
+                        return Center(
+                          child: Padding(
+                            padding: const EdgeInsets.all(24),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const Icon(Icons.folder_open_rounded,
+                                    size: 54, color: Colors.white24),
+                                const SizedBox(height: 12),
+                                const Text(
+                                  'No files yet',
+                                  style: TextStyle(
+                                      fontSize: 15,
+                                      fontWeight: FontWeight.w600,
+                                      color: Colors.white70),
+                                ),
+                                const SizedBox(height: 4),
+                                const Text(
+                                  'Create a file or use a template to get started',
+                                  textAlign: TextAlign.center,
+                                  style: TextStyle(
+                                      fontSize: 12, color: Colors.white38),
+                                ),
+                                const SizedBox(height: 20),
+                                Wrap(
+                                  spacing: 8,
+                                  runSpacing: 8,
+                                  alignment: WrapAlignment.center,
+                                  children: [
+                                    FilledButton.tonalIcon(
+                                      icon: const Icon(Icons.add_rounded,
+                                          size: 18),
+                                      label: const Text('New File'),
+                                      onPressed: () =>
+                                          _createEntry(isFolder: false),
+                                    ),
+                                    OutlinedButton.icon(
+                                      icon: const Icon(
+                                          Icons.create_new_folder_outlined,
+                                          size: 18),
+                                      label: const Text('New Folder'),
+                                      onPressed: () =>
+                                          _createEntry(isFolder: true),
+                                    ),
+                                    TextButton.icon(
+                                      icon: const Icon(
+                                          Icons.description_outlined,
+                                          size: 18),
+                                      label: const Text('From Template'),
+                                      onPressed: _createFromTemplate,
+                                    ),
+                                  ],
+                                ),
+                              ],
+                            ),
                           ),
-                          const SizedBox(height: 12),
-                          FilledButton.tonal(
-                            onPressed: _reload,
-                            child: const Text('Retry'),
-                          ),
-                        ],
-                      ),
-                    ),
-                  );
-                }
-                if (!snap.hasData) return const Center(child: CircularProgressIndicator());
-                if (snap.data!.isEmpty) {
-                  return Center(
-                    child: Padding(
-                      padding: const EdgeInsets.all(24),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          const Icon(Icons.folder_open_rounded, size: 54, color: Colors.white24),
-                          const SizedBox(height: 12),
-                          const Text(
-                            'No files yet',
-                            style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: Colors.white70),
-                          ),
-                          const SizedBox(height: 4),
-                          const Text(
-                            'Create a file or use a template to get started',
-                            textAlign: TextAlign.center,
-                            style: TextStyle(fontSize: 12, color: Colors.white38),
-                          ),
-                          const SizedBox(height: 20),
-                          Wrap(
-                            spacing: 8,
-                            runSpacing: 8,
-                            alignment: WrapAlignment.center,
-                            children: [
-                              FilledButton.tonalIcon(
-                                icon: const Icon(Icons.add_rounded, size: 18),
-                                label: const Text('New File'),
-                                onPressed: () => _createEntry(isFolder: false),
-                              ),
-                              OutlinedButton.icon(
-                                icon: const Icon(Icons.create_new_folder_outlined, size: 18),
-                                label: const Text('New Folder'),
-                                onPressed: () => _createEntry(isFolder: true),
-                              ),
-                              TextButton.icon(
-                                icon: const Icon(Icons.description_outlined, size: 18),
-                                label: const Text('From Template'),
-                                onPressed: _createFromTemplate,
-                              ),
-                            ],
-                          ),
-                        ],
-                      ),
-                    ),
-                  );
-                }
-                return ListView(
-                  children: [
-                    for (final entry in snap.data!)
-                      _EntryTile(
-                        key: ValueKey(entry.path),
-                        fs: widget.fs,
-                        entry: entry,
-                        depth: 0,
-                        onFileTap: widget.onFileTap,
-                        onChanged: _reload,
-                        onExtractArchive: (path) =>
-                            _extractArchive(path, widget.fs, context, _reload),
-                        activeFile: widget.activeFile,
-                        expandedDirs: _expandedDirs,
-                        onToggleDir: _onToggleDir,
-                        selectedDir: _selectedDir,
-                        onSelectDir: _selectDir,
-                        reloadGen: _reloadGen,
-                      ),
-                  ],
-                );
-              },
+                        );
+                      }
+                      return ListView.builder(
+                        itemCount: _flatRows.length,
+                        itemBuilder: (context, index) {
+                          final row = _flatRows[index];
+                          final expanded = row.entry.isDirectory &&
+                              _expandedDirs.contains(row.relativePath);
+                          return _EntryTile(
+                            key: ValueKey(row.entry.path),
+                            fs: widget.fs,
+                            entry: row.entry,
+                            relativePath: row.relativePath,
+                            depth: row.depth,
+                            expanded: expanded,
+                            onFileTap: widget.onFileTap,
+                            onChanged: () => _reload(refresh: true),
+                            onExtractArchive: (path) => _extractArchive(
+                              path,
+                              widget.fs,
+                              context,
+                              () => _reload(refresh: true),
+                            ),
+                            activeFile: widget.activeFile,
+                            onToggleDir: _onToggleDir,
+                            selectedDir: _selectedDir,
+                            onSelectDir: _selectDir,
+                          );
+                        },
+                      );
+                    },
+                  ),
+                ),
+              ],
             ),
-          ),
-        ],
+          );
+        },
       ),
-    ),
-        );
-      },
     );
   }
 
@@ -477,179 +574,93 @@ class _TargetBar extends StatelessWidget {
   }
 }
 
-class _EntryTile extends StatefulWidget {
+class _EntryTile extends StatelessWidget {
   final FsService fs;
   final FsEntry entry;
+  final String relativePath;
   final int depth;
+  final bool expanded;
   final ValueChanged<String> onFileTap;
   final VoidCallback onChanged;
   final Future<bool> Function(String) onExtractArchive;
   final String? activeFile;
-  final Set<String> expandedDirs;
   final void Function(String relativePath, bool expanded) onToggleDir;
   final String? selectedDir;
   final void Function(String relativePath) onSelectDir;
-  final int reloadGen;
 
   const _EntryTile({
     super.key,
     required this.fs,
     required this.entry,
+    required this.relativePath,
     required this.depth,
+    required this.expanded,
     required this.onFileTap,
     required this.onChanged,
     required this.onExtractArchive,
-    required this.expandedDirs,
     required this.onToggleDir,
     required this.onSelectDir,
-    required this.reloadGen,
     this.activeFile,
     this.selectedDir,
   });
 
-  @override
-  State<_EntryTile> createState() => _EntryTileState();
-}
-
-class _EntryTileState extends State<_EntryTile> {
-  late bool _expanded;
-  Future<List<FsEntry>>? _childrenFuture;
-
-  FsService get fs => widget.fs;
-  FsEntry get entry => widget.entry;
-  String get _relativePath => fs.relativeToRoot(entry.path);
-
-  @override
-  void initState() {
-    super.initState();
-    _expanded = widget.expandedDirs.contains(_relativePath);
-    if (_expanded) {
-      _childrenFuture = fs.list(_relativePath);
-    }
-  }
-
-  @override
-  void didUpdateWidget(_EntryTile oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    _expanded = widget.expandedDirs.contains(_relativePath);
-    if (_expanded &&
-        (widget.reloadGen != oldWidget.reloadGen || _childrenFuture == null)) {
-      _childrenFuture = fs.list(_relativePath);
-    }
-  }
-
-  void _toggle() {
-    final expanded = !_expanded;
-    setState(() {
-      _expanded = expanded;
-      if (expanded) {
-        _childrenFuture = fs.list(_relativePath, refresh: true);
-      }
-    });
-    widget.onToggleDir(_relativePath, expanded);
-  }
-
-  void _reloadSubtree() {
-    if (_expanded) {
-      setState(() {
-        _childrenFuture = fs.list(_relativePath, refresh: true);
-      });
-    }
-    widget.onChanged();
-  }
-
-  Widget get _leadingIcon {
-    if (entry.isDirectory) {
-      return FileTypeIcon(spec: folderSpec(entry.name, _expanded), size: 18);
-    }
-    return FileTypeIcon(spec: fileSpec(entry.name), size: 18);
-  }
+  static const _tileShape = RoundedRectangleBorder(
+    borderRadius: BorderRadius.all(Radius.circular(6)),
+  );
 
   @override
   Widget build(BuildContext context) {
-    final selected = widget.activeFile == entry.path;
+    final selected = activeFile == entry.path;
     final isArchive =
         !entry.isDirectory && ArchiveExtractor.isArchiveName(entry.name);
-    final isSelectedTarget =
-        entry.isDirectory && widget.selectedDir == _relativePath;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        ListTile(
-          contentPadding:
-              EdgeInsets.only(left: 12.0 + widget.depth * 16, right: 4),
-          dense: true,
-          tileColor: isSelectedTarget
-              ? Colors.white.withValues(alpha: 0.08)
-              : null,
-          shape: isSelectedTarget
-              ? RoundedRectangleBorder(borderRadius: BorderRadius.circular(6))
-              : null,
-          leading: _leadingIcon,
-          title: Text(
-            entry.name,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              fontSize: 13.5,
-              fontWeight: selected ? FontWeight.bold : FontWeight.normal,
-            ),
-          ),
-          selected: selected,
-          onTap: () {
-            if (entry.isDirectory) {
-              widget.onSelectDir(_relativePath);
-              _toggle();
-            } else {
-              widget.onFileTap(entry.path);
-            }
-          },
-          trailing: PopupMenuButton<String>(
-            icon: const Icon(Icons.more_vert, size: 18),
-            tooltip: 'Options for ${entry.name}',
-            onSelected: (action) => _handleAction(context, action),
-            itemBuilder: (_) => [
-              const PopupMenuItem(value: 'copy_path', child: Text('Copy Path')),
-              if (!entry.isDirectory)
-                const PopupMenuItem(
-                    value: 'export', child: Text('Export to device…')),
-              if (isArchive)
-                const PopupMenuItem(
-                    value: 'extract_archive', child: Text('Extract Archive')),
-              const PopupMenuItem(value: 'rename', child: Text('Rename')),
-              const PopupMenuItem(value: 'move', child: Text('Move…')),
-              const PopupMenuItem(value: 'delete', child: Text('Delete')),
-            ],
-          ),
+    final isSelectedTarget = entry.isDirectory && selectedDir == relativePath;
+    return ListTile(
+      contentPadding: EdgeInsets.only(left: 12.0 + depth * 16, right: 4),
+      dense: true,
+      tileColor:
+          isSelectedTarget ? Colors.white.withValues(alpha: 0.08) : null,
+      shape: isSelectedTarget ? _tileShape : null,
+      leading: FileTypeIcon(
+        spec: entry.isDirectory
+            ? folderSpec(entry.name, expanded)
+            : fileSpec(entry.name),
+        size: 18,
+      ),
+      title: Text(
+        entry.name,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(
+          fontSize: 13.5,
+          fontWeight: selected ? FontWeight.bold : FontWeight.normal,
         ),
-        if (_expanded && entry.isDirectory)
-          FutureBuilder<List<FsEntry>>(
-            future: _childrenFuture,
-            builder: (context, snap) {
-              if (!snap.hasData) return const SizedBox.shrink();
-              return Column(
-                children: [
-                  for (final child in snap.data!)
-                    _EntryTile(
-                      key: ValueKey(child.path),
-                      fs: fs,
-                      entry: child,
-                      depth: widget.depth + 1,
-                      onFileTap: widget.onFileTap,
-                      onChanged: _reloadSubtree,
-                      onExtractArchive: widget.onExtractArchive,
-                      activeFile: widget.activeFile,
-                      expandedDirs: widget.expandedDirs,
-                      onToggleDir: widget.onToggleDir,
-                      selectedDir: widget.selectedDir,
-                      onSelectDir: widget.onSelectDir,
-                      reloadGen: widget.reloadGen,
-                    ),
-                ],
-              );
-            },
-          ),
-      ],
+      ),
+      selected: selected,
+      onTap: () {
+        if (entry.isDirectory) {
+          onSelectDir(relativePath);
+          onToggleDir(relativePath, !expanded);
+        } else {
+          onFileTap(entry.path);
+        }
+      },
+      trailing: PopupMenuButton<String>(
+        icon: const Icon(Icons.more_vert, size: 18),
+        tooltip: 'Options for ${entry.name}',
+        onSelected: (action) => _handleAction(context, action),
+        itemBuilder: (_) => [
+          const PopupMenuItem(value: 'copy_path', child: Text('Copy Path')),
+          if (!entry.isDirectory)
+            const PopupMenuItem(
+                value: 'export', child: Text('Export to device…')),
+          if (isArchive)
+            const PopupMenuItem(
+                value: 'extract_archive', child: Text('Extract Archive')),
+          const PopupMenuItem(value: 'rename', child: Text('Rename')),
+          const PopupMenuItem(value: 'move', child: Text('Move…')),
+          const PopupMenuItem(value: 'delete', child: Text('Delete')),
+        ],
+      ),
     );
   }
 
@@ -668,7 +679,7 @@ class _EntryTileState extends State<_EntryTile> {
           await exportFileToDevice(context, entry.path);
           break;
         case 'extract_archive':
-          await widget.onExtractArchive(entry.path);
+          await onExtractArchive(entry.path);
           break;
         case 'rename':
           String text = entry.name;
@@ -678,7 +689,7 @@ class _EntryTileState extends State<_EntryTile> {
               return AlertDialog(
                 title: const Text('Rename'),
                 content: TextFormField(
-                  initialValue: text, 
+                  initialValue: text,
                   autofocus: true,
                   onChanged: (v) => text = v,
                   onFieldSubmitted: (v) {
@@ -691,7 +702,7 @@ class _EntryTileState extends State<_EntryTile> {
                     onPressed: () {
                       FocusScope.of(ctx).unfocus();
                       Navigator.pop(ctx);
-                    }, 
+                    },
                     child: const Text('Cancel'),
                   ),
                   FilledButton(
@@ -711,7 +722,7 @@ class _EntryTileState extends State<_EntryTile> {
             if (sl.isRegistered<TabManager>()) {
               sl<TabManager>().handleFileRenamed(entry.path, newPath);
             }
-            _reloadSubtree();
+            onChanged();
           }
         case 'move':
           final target = await showDialog<String>(
@@ -724,16 +735,19 @@ class _EntryTileState extends State<_EntryTile> {
             if (sl.isRegistered<TabManager>()) {
               sl<TabManager>().handleFileRenamed(entry.path, newPath);
             }
-            _reloadSubtree();
+            onChanged();
           }
         case 'delete':
           final confirmed = await showDialog<bool>(
             context: context,
             builder: (ctx) => AlertDialog(
               title: const Text('Delete'),
-              content: Text('Delete "${entry.name}"${entry.isDirectory ? ' and all contents' : ''}?'),
+              content: Text(
+                  'Delete "${entry.name}"${entry.isDirectory ? ' and all contents' : ''}?'),
               actions: [
-                TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+                TextButton(
+                    onPressed: () => Navigator.pop(ctx, false),
+                    child: const Text('Cancel')),
                 FilledButton(
                   onPressed: () => Navigator.pop(ctx, true),
                   style: FilledButton.styleFrom(backgroundColor: Colors.red),
@@ -747,13 +761,13 @@ class _EntryTileState extends State<_EntryTile> {
             if (sl.isRegistered<TabManager>()) {
               sl<TabManager>().handleFileDeleted(entry.path);
             }
-            _reloadSubtree();
+            onChanged();
           }
       }
     } catch (e) {
       if (context.mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text(e.toString()), backgroundColor: Colors.red));
+        ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text(e.toString()), backgroundColor: Colors.red));
       }
     }
   }

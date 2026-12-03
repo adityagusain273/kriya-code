@@ -51,7 +51,13 @@ List<String> parsePastedCommands(String text) {
 class _TerminalSession {
   static final _TerminalSession instance = _TerminalSession._();
 
-  final Terminal terminal = Terminal(maxLines: 10000);
+  static int _configuredMaxLines = 5000;
+
+  static void configureMaxLines(int maxLines) {
+    _configuredMaxLines = maxLines < 500 ? 500 : maxLines;
+  }
+
+  late Terminal terminal = Terminal(maxLines: _configuredMaxLines);
   Pty? pty;
   bool isRunning = false;
   bool termuxInstalled = false;
@@ -105,6 +111,10 @@ class TerminalWidget extends StatefulWidget {
     this.showToolbar = false,
     this.scrollController,
   });
+
+  static void configureMaxLines(int maxLines) {
+    _TerminalSession.configureMaxLines(maxLines);
+  }
 
   static void resetSessionForTesting() {
     _TerminalSession.instance.reset();
@@ -623,10 +633,18 @@ class _TerminalWidgetState extends State<TerminalWidget> {
   /// every blank line in a build log.
   void _writeTermuxOutput(String text, {String? color}) {
     if (text.isEmpty) return;
-    final lines = text.replaceAll('\r\n', '\n').split('\n').toList();
-    if (lines.isNotEmpty && lines.last.isEmpty) lines.removeLast();
-    for (final line in lines) {
+    var start = 0;
+    final total = text.length;
+    while (start < total) {
+      final nl = text.indexOf('\n', start);
+      var end = nl == -1 ? total : nl;
+      if (end > start && text.codeUnitAt(end - 1) == 13) {
+        end--;
+      }
+      final line = text.substring(start, end);
       terminal.write(color == null ? '$line\r\n' : '$color$line\x1B[0m\r\n');
+      if (nl == -1) break;
+      start = nl + 1;
     }
   }
 

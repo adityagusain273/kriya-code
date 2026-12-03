@@ -1,7 +1,10 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../../core/di.dart';
 import '../../monetization/entitlement_service.dart';
+import '../../monetization/license_status_service.dart';
 import '../../monetization/pro_paywall_sheet.dart';
 import '../../monetization/runtime_unlock_flow.dart';
 import '../runtime_catalog.dart';
@@ -26,6 +29,13 @@ class _RuntimesViewState extends State<RuntimesView> {
     super.initState();
     _downloads.addListener(_onChange);
     _loadPreviews();
+    unawaited(
+      LicenseStatusService.syncIfRegistered(
+        onRevoked: () {
+          if (mounted) setState(() {});
+        },
+      ),
+    );
     final focus = widget.focusRuntimeId;
     if (focus != null) {
       final state = _downloads.stateFor(focus);
@@ -74,7 +84,7 @@ class _RuntimesViewState extends State<RuntimesView> {
   Widget build(BuildContext context) {
     final specs = runtimeCatalog.values.toList();
     final entitlements = sl<EntitlementService>();
-    final isPro = entitlements.isRuntimeUnlocked('');
+    final isPro = entitlements.isPro;
 
     return ListView(
       padding: const EdgeInsets.symmetric(vertical: 8),

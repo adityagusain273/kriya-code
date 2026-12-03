@@ -38,6 +38,20 @@ class GitIdentityProvider {
 }
 
 class GitService {
+  static Future<void>? _initFuture;
+
+  static Future<void> ensureInitialized() {
+    return _initFuture ??= _doInitialize().catchError((Object e) {
+      _initFuture = null;
+      throw e;
+    });
+  }
+
+  static Future<void> _doInitialize() async {
+    if (Platform.environment.containsKey('FLUTTER_TEST')) return;
+    await PlatformSpecific.initialize();
+  }
+
   Callbacks _callbacks(String token) => Callbacks(
         credentials: UserPass(username: 'x-access-token', password: token),
       );
@@ -60,6 +74,7 @@ class GitService {
       if (!isAllowedCloneUrl(httpsUrl)) {
         return Err('Only https:// clone URLs are supported.');
       }
+      await ensureInitialized();
       if (Directory(destinationPath).existsSync()) {
         return Ok(Repository.open(destinationPath));
       }

@@ -98,9 +98,22 @@ class ShortcutBarState extends State<EditorShortcutBar> {
     );
   }
 
-  void _showSnippets() {
-    final snippets = SnippetService.forLanguage(widget.languageId);
-    if (snippets.isEmpty) return;
+  Future<void> _showSnippets() async {
+    final lang = widget.languageId;
+    if (lang != null) {
+      await SnippetService.loadLanguage(lang);
+    }
+    if (!mounted) return;
+    final snippets = SnippetService.forLanguage(lang);
+    if (snippets.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('No snippets available for this language.'),
+          duration: Duration(seconds: 2),
+        ),
+      );
+      return;
+    }
 
     showModalBottomSheet(
       context: context,
@@ -138,6 +151,10 @@ class ShortcutBarState extends State<EditorShortcutBar> {
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
+    final rows = _rows;
+    final actionRow = rows[0];
+    final symbolRow = rows[1];
+
     return Container(
       decoration: BoxDecoration(
         color: cs.surfaceContainer,
@@ -148,18 +165,51 @@ class ShortcutBarState extends State<EditorShortcutBar> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            for (final row in _rows)
-              Row(
-                children: [
-                  for (final key in row)
-                    Expanded(
-                      child: _Key(
-                        label: key,
-                        onTap: () => _onKey(key),
-                      ),
+            Row(
+              children: [
+                for (final key in actionRow)
+                  Expanded(
+                    child: _Key(
+                      label: key,
+                      onTap: () => _onKey(key),
                     ),
-                ],
-              ),
+                  ),
+              ],
+            ),
+            LayoutBuilder(
+              builder: (context, constraints) {
+                const minKeyWidth = 44.0;
+                final naturalWidth = constraints.maxWidth / symbolRow.length;
+                if (naturalWidth >= minKeyWidth) {
+                  return Row(
+                    children: [
+                      for (final key in symbolRow)
+                        Expanded(
+                          child: _Key(
+                            label: key,
+                            onTap: () => _onKey(key),
+                          ),
+                        ),
+                    ],
+                  );
+                }
+                return SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    children: [
+                      for (final key in symbolRow)
+                        SizedBox(
+                          width: minKeyWidth,
+                          child: _Key(
+                            label: key,
+                            onTap: () => _onKey(key),
+                          ),
+                        ),
+                    ],
+                  ),
+                );
+              },
+            ),
           ],
         ),
       ),
@@ -195,6 +245,25 @@ class _Key extends StatelessWidget {
     'HIDE': 'Hide',
   };
 
+  static const _symbolSpokenNames = <String, String>{
+    '(': 'left parenthesis',
+    ')': 'right parenthesis',
+    '{': 'left brace',
+    '}': 'right brace',
+    '[': 'left bracket',
+    ']': 'right bracket',
+    '<': 'less than',
+    '>': 'greater than',
+    '"': 'double quote',
+    "'": 'single quote',
+    ';': 'semicolon',
+    ':': 'colon',
+    '=': 'equals',
+    '&': 'ampersand',
+    '|': 'pipe',
+    '/': 'slash',
+  };
+
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
@@ -207,14 +276,15 @@ class _Key extends StatelessWidget {
             ? 'Hide shortcut bar'
             : isControl
                 ? _captions[label]
-                : 'Insert $label';
+                : 'Insert ${_symbolSpokenNames[label] ?? label}';
     return Semantics(
       button: true,
       label: semanticLabel,
       child: InkWell(
         onTap: onTap,
         child: Container(
-          height: 40,
+          constraints: const BoxConstraints(minHeight: 44),
+          padding: const EdgeInsets.symmetric(vertical: 4),
           decoration: BoxDecoration(
             border: Border(
               right: BorderSide(color: cs.outlineVariant, width: 0.5),
@@ -237,6 +307,8 @@ class _Key extends StatelessWidget {
                     Icon(icon, size: 16, color: color),
                     Text(
                       _captions[label] ?? '',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                       style: TextStyle(fontSize: 9, color: color, height: 1.1),
                     ),
                   ],

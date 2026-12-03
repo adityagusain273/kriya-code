@@ -11,6 +11,9 @@ class AutocompleteEngine extends ChangeNotifier {
   String _prefix = '';
   List<AutocompleteItem> _suggestions = [];
   Timer? _debounce;
+  String? _cachedIndexText;
+  String? _cachedIndexLanguage;
+  List<AutocompleteItem> _cachedSymbols = const [];
 
   String? get languageId => _languageId;
   List<AutocompleteItem> get suggestions => _suggestions;
@@ -19,6 +22,8 @@ class AutocompleteEngine extends ChangeNotifier {
     if (_languageId == id) return;
     _languageId = id;
     _suggestions = [];
+    _cachedIndexText = null;
+    _cachedSymbols = const [];
     notifyListeners();
   }
 
@@ -42,7 +47,12 @@ class AutocompleteEngine extends ChangeNotifier {
       return;
     }
 
-    final symbolItems = SymbolIndexer.index(text, _languageId);
+    if (!identical(_cachedIndexText, text) || _cachedIndexLanguage != _languageId) {
+      _cachedIndexText = text;
+      _cachedIndexLanguage = _languageId;
+      _cachedSymbols = SymbolIndexer.index(text, _languageId);
+    }
+    final symbolItems = _cachedSymbols;
     final keywordItems = KeywordProvider.forLanguage(_languageId);
     final all = <AutocompleteItem>{...symbolItems, ...keywordItems};
 

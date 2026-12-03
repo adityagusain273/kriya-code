@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kriya_code/ai/ai_service.dart';
 import 'package:kriya_code/ai/kriya_ai_context.dart';
@@ -14,6 +15,7 @@ void main() {
 
   setUp(() async {
     sl.reset();
+    FlutterSecureStorage.setMockInitialValues({});
     SharedPreferences.setMockInitialValues({});
     prefs = await SharedPreferences.getInstance();
     aiService = AiService(prefs: prefs);
@@ -102,5 +104,36 @@ void main() {
     expect(prompt, contains('Open Files in Editor: Calculator.py, utils.py'));
     expect(prompt, contains('num1 = float(input())'));
     expect(prompt, contains('never ask them to paste or include the code'));
+  });
+
+  testWidgets('AiAssistSheet obscures key input by default with eye toggle and opens provider switcher',
+      (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeData.dark(),
+        home: const Scaffold(
+          body: AiAssistSheet(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final textField = tester.widget<TextField>(find.byType(TextField));
+    expect(textField.obscureText, isTrue);
+
+    await tester.tap(find.byIcon(Icons.visibility_off_outlined));
+    await tester.pump();
+    final revealedField = tester.widget<TextField>(find.byType(TextField));
+    expect(revealedField.obscureText, isFalse);
+
+    await aiService.setApiKeyForProvider(AiProvider.groq, 'gsk_test_secret_key_9876');
+    await aiService.setActiveProvider(AiProvider.groq);
+
+    await tester.tap(find.text('Configure Provider & Key'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('AI Provider, Keys & Models'), findsOneWidget);
+    expect(find.text('gsk_••••9876'), findsOneWidget);
+    expect(find.text('gsk_test_secret_key_9876'), findsNothing);
   });
 }

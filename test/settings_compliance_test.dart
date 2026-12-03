@@ -1,3 +1,4 @@
+import 'package:kriya_code/ai/ai_service.dart';
 import 'package:kriya_code/core/di.dart';
 import 'package:kriya_code/monetization/entitlement_service.dart';
 import 'package:kriya_code/monetization/license_service.dart';
@@ -5,6 +6,7 @@ import 'package:kriya_code/settings/settings_page.dart';
 import 'package:kriya_code/settings/settings_store.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -105,9 +107,45 @@ void main() {
     expect(packages.contains('GCC / Termux packages'), isTrue);
     expect(packages.contains('Python Software Foundation License'), isTrue);
   });
+
+  testWidgets('SettingsPage Editor tab shows AI Assistant toggle and masked key summary',
+      (tester) async {
+    tester.view.physicalSize = const Size(800, 2000);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    FlutterSecureStorage.setMockInitialValues({});
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final store = SettingsStore(prefs);
+    final ai = AiService(prefs: prefs);
+    await ai.setApiKeyForProvider(AiProvider.gemini, 'AIzaSySecretKey9999');
+    await ai.setActiveProvider(AiProvider.gemini);
+    sl.registerSingleton<AiService>(ai);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SettingsPage(store: store),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Floating AI Bot'), findsNothing);
+    expect(find.text('Show AI Assistant button in editor toolbar'), findsOneWidget);
+    expect(find.text('AI Provider, Keys & Models'), findsOneWidget);
+    expect(find.textContaining('AIza••••9999'), findsOneWidget);
+    expect(find.textContaining('AIzaSySecretKey9999'), findsNothing);
+  });
 }
 
 class _MockProEntitlementService implements EntitlementService {
+  @override
+  bool get isPro => true;
+
+  @override
+  DateTime get effectiveNow => DateTime.now();
   @override
   Future<LicenseValidationResult> activateWithLicenseKey(String licenseKey) async {
     return const LicenseValidationResult(isValid: true, deviceId: 'test');

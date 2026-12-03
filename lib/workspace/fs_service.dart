@@ -1,4 +1,3 @@
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
@@ -41,7 +40,10 @@ class FsService {
   /// isolate. Mutations clear the cache; the TTL only bounds staleness from
   /// changes made outside the app (git, another app on shared storage).
   static const listingCacheTtl = Duration(seconds: 2);
+  static const maxCachedListings = 32;
   final Map<String, _CachedListing> _listings = {};
+  final Map<String, Future<void>> _writeQueues = {};
+  int _tempSeq = 0;
 
   bool _showHidden = false;
 
@@ -144,7 +146,11 @@ class FsService {
     final resolved = resolve(dirPath);
     final cacheKey = _showHidden ? '$resolved\u0000h' : resolved;
     final cached = _listings[cacheKey];
-    if (!refresh && cached != null && cached.isFresh) return cached.entries;
+    if (!refresh && cached != null && cached.isFresh) {
+      _listings.remove(cacheKey);
+      _listings[cacheKey] = cached;
+      return cached.entries;
+    }
 
     final dir = Directory(resolved);
     if (!await dir.exists()) return const [];
@@ -167,7 +173,11 @@ class FsService {
     });
 
     final result = List<FsEntry>.unmodifiable(entries);
+    _listings.removeWhere((_, v) => !v.isFresh);
     _listings[cacheKey] = _CachedListing(result, DateTime.now());
+    while (_listings.length > maxCachedListings) {
+      _listings.remove(_listings.keys.first);
+    }
     return result;
   }
 
@@ -176,19 +186,30 @@ class FsService {
   /// `readAsString` throws a bare `FormatException` on a PNG or a `.zip`, and
   /// callers used to fire it into the zone handler, so tapping a binary in the
   /// explorer did nothing at all. A NUL byte in the first 4 KB is the same test
-  /// `git` uses to call a file binary; the message is actionable instead.
+  /// `git` uses to call a file binary; probing only 4 KB avoids reading an
+  /// entire multi-MB binary into memory before rejecting it.
   Future<String> readFile(String path) async {
-    final bytes = await File(resolve(path)).readAsBytes();
-    final probe = bytes.length < 4096 ? bytes.length : 4096;
-    for (var i = 0; i < probe; i++) {
-      if (bytes[i] == 0) {
-        throw StateError('This looks like a binary file. Kriya edits text.');
+    final target = File(resolve(path));
+    final raf = await target.open();
+    try {
+      final header = await raf.read(4096);
+      for (var i = 0; i < header.length; i++) {
+        if (header[i] == 0) {
+          throw StateError('This looks like a binary file. Kriya edits text.');
+        }
       }
+    } finally {
+      await raf.close();
     }
     try {
-      return utf8.decode(bytes);
+      return await target.readAsString();
     } on FormatException {
       throw StateError('This file is not UTF-8 text.');
+    } on FileSystemException catch (e) {
+      if (e.osError == null || e.message.toLowerCase().contains('decode')) {
+        throw StateError('This file is not UTF-8 text.');
+      }
+      rethrow;
     }
   }
 
@@ -199,35 +220,42 @@ class FsService {
   /// no-op, until it expired.
   void _invalidateListings() => _listings.clear();
 
-  /// Writes via a sibling temp file and renames into place.
+  /// Writes via a serialized per-path queue and unique temp file, then renames.
   ///
-  /// `File.writeAsString` truncates the destination before it writes. If the
-  /// process dies mid-write — which is exactly what happens when the autosave
-  /// debounce fires as the app is being backgrounded and then killed — the
-  /// user's file is left empty. Rename is atomic within a filesystem, so the
-  /// file is either the old content or the new content, never a truncated
-  /// prefix.
-  Future<void> writeFile(String path, String content) async {
+  /// Serializing per path prevents concurrent autosave and lifecycle flushes
+  /// from colliding on the temp file or reordering writes.
+  Future<void> writeFile(String path, String content) {
     final resolved = resolve(path);
-    final target = File(resolved);
-    final isNew = !await target.exists();
-    await target.parent.create(recursive: true);
+    final previous = _writeQueues[resolved] ?? Future<void>.value();
+    final next = previous.catchError((Object _) {}).then((_) async {
+      final target = File(resolved);
+      final isNew = !await target.exists();
+      await target.parent.create(recursive: true);
 
-    final temp = File('$resolved.bcode-tmp');
-    try {
-      await temp.writeAsString(content, flush: true);
-      await temp.rename(resolved);
-    } catch (_) {
-      if (await temp.exists()) {
-        try {
-          await temp.delete();
-        } catch (_) {}
+      final temp = File(
+        '$resolved.${DateTime.now().microsecondsSinceEpoch}_${++_tempSeq}.bcode-tmp',
+      );
+      try {
+        await temp.writeAsString(content, flush: true);
+        await temp.rename(resolved);
+      } catch (_) {
+        if (await temp.exists()) {
+          try {
+            await temp.delete();
+          } catch (_) {}
+        }
+        rethrow;
       }
-      rethrow;
-    }
-    // Autosave rewrites the same file every 1.5 s; invalidating on every save
-    // would throw the explorer's cache away while the user is typing.
-    if (isNew) _invalidateListings();
+      // Autosave rewrites the same file every 1.5 s; invalidating on every save
+      // would throw the explorer's cache away while the user is typing.
+      if (isNew) _invalidateListings();
+    });
+    _writeQueues[resolved] = next;
+    return next.whenComplete(() {
+      if (identical(_writeQueues[resolved], next)) {
+        _writeQueues.remove(resolved);
+      }
+    });
   }
 
   Future<void> createFile(String path) async {

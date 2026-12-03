@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_code_editor/flutter_code_editor.dart';
@@ -8,6 +9,7 @@ import 'package:highlight/highlight_core.dart';
 import 'package:path/path.dart' as p;
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'draft_journal.dart';
 import 'highlighting/bcode_controller.dart';
 import 'highlighting/highlight_engine.dart';
 import 'highlighting/highlight_service.dart';
@@ -18,16 +20,65 @@ import '../../core/di.dart';
 import '../lsp/diagnostics.dart';
 import 'find_replace.dart';
 
+class _ContentHash {
+  final int length;
+  final Digest digest;
+
+  const _ContentHash(this.length, this.digest);
+
+  factory _ContentHash.of(String text) {
+    late Digest out;
+    final sink = sha256.startChunkedConversion(
+      _SingleDigestSink((d) => out = d),
+    );
+    const chunkUnits = 2048;
+    final buf = Uint8List(chunkUnits * 2);
+    var offset = 0;
+    while (offset < text.length) {
+      final end = (offset + chunkUnits < text.length)
+          ? offset + chunkUnits
+          : text.length;
+      var byteIdx = 0;
+      for (var i = offset; i < end; i++) {
+        final code = text.codeUnitAt(i);
+        buf[byteIdx++] = code & 0xFF;
+        buf[byteIdx++] = (code >> 8) & 0xFF;
+      }
+      sink.add(byteIdx == buf.length ? buf : Uint8List.sublistView(buf, 0, byteIdx));
+      offset = end;
+    }
+    sink.close();
+    return _ContentHash(text.length, out);
+  }
+
+  bool matches(String text) =>
+      text.length == length && _ContentHash.of(text).digest == digest;
+}
+
+class _SingleDigestSink implements Sink<Digest> {
+  final void Function(Digest) _onValue;
+  _SingleDigestSink(this._onValue);
+
+  @override
+  void add(Digest data) => _onValue(data);
+
+  @override
+  void close() {}
+}
+
 class EditorTab {
   String filePath;
   bool dirty = false;
   String? languageId;
   BCodeController? _controller;
   FindReplaceController? _findController;
-  String _savedContent = '';
+  _ContentHash _savedHash = _ContentHash.of('');
   Timer? autoSaveTimer;
+  Timer? draftTimer;
   List<Diagnostic> runtimeDiagnostics = const [];
-  String? _textAtLastRun;
+  _ContentHash? _lastRunHash;
+  int lastObservedTextVersion = 0;
+  double? pendingScrollOffset;
 
   /// Monotonic load order, used to evict the least recently used tab.
   int lastUsedAt = 0;
@@ -42,14 +93,15 @@ class EditorTab {
   void setRuntimeDiagnostics(List<Diagnostic> diags) {
     if (!isLoaded) return;
     runtimeDiagnostics = diags;
-    _textAtLastRun = controller.text;
+    _lastRunHash = _ContentHash.of(controller.text);
   }
 
   void clearRuntimeDiagnosticsIfModified() {
     if (!isLoaded) return;
-    if (_textAtLastRun != null && controller.text != _textAtLastRun) {
+    final last = _lastRunHash;
+    if (last != null && !last.matches(controller.text)) {
       runtimeDiagnostics = const [];
-      _textAtLastRun = null;
+      _lastRunHash = null;
     }
   }
 
@@ -84,34 +136,69 @@ class EditorTab {
     required String content,
     this.languageId,
     Mode? language,
+    String? diskContent,
+    TextSelection? initialSelection,
+    this.pendingScrollOffset,
   }) {
-    _attach(content, language);
+    _attach(
+      content,
+      language,
+      diskContent: diskContent,
+      initialSelection: initialSelection,
+    );
   }
 
   /// Placeholder for a tab restored from the previous session. Holds the path
   /// only: no file read and no tokenization until [load] is called.
   EditorTab.lazy({required this.filePath, this.languageId});
 
-  void _attach(String content, Mode? language) {
+  void _attach(
+    String content,
+    Mode? language, {
+    String? diskContent,
+    TextSelection? initialSelection,
+  }) {
     final store = sl<SettingsStore>();
     _controller = BCodeController(
       text: content,
       language: language,
       params: EditorParams(tabSpaces: store.tabSize),
     );
+    if (initialSelection != null) {
+      final len = content.length;
+      _controller!.selection = TextSelection(
+        baseOffset: initialSelection.baseOffset.clamp(0, len),
+        extentOffset: initialSelection.extentOffset.clamp(0, len),
+      );
+    }
     _findController = FindReplaceController(_controller!);
-    _savedContent = content;
-    dirty = false;
+    lastObservedTextVersion = _controller!.textVersion;
+    if (diskContent != null && diskContent != content) {
+      _savedHash = _ContentHash.of(diskContent);
+      dirty = true;
+    } else {
+      _savedHash = _ContentHash.of(content);
+      dirty = false;
+    }
   }
 
   void load({
     required String content,
     String? languageId,
     Mode? language,
+    String? diskContent,
+    TextSelection? initialSelection,
+    double? scrollOffset,
   }) {
     if (isLoaded) return;
     this.languageId = languageId ?? this.languageId;
-    _attach(content, language);
+    pendingScrollOffset = scrollOffset;
+    _attach(
+      content,
+      language,
+      diskContent: diskContent,
+      initialSelection: initialSelection,
+    );
   }
 
   /// Drops the text buffer of a clean background tab. The path and tab-strip
@@ -120,14 +207,17 @@ class EditorTab {
     if (!isLoaded) return;
     autoSaveTimer?.cancel();
     autoSaveTimer = null;
+    draftTimer?.cancel();
+    draftTimer = null;
     runtimeDiagnostics = const [];
-    _textAtLastRun = null;
+    _lastRunHash = null;
     pendingRevealOffset = null;
+    pendingScrollOffset = null;
     _findController?.dispose();
     _controller?.dispose();
     _findController = null;
     _controller = null;
-    _savedContent = '';
+    _savedHash = _ContentHash.of('');
     dirty = false;
   }
 
@@ -135,19 +225,18 @@ class EditorTab {
 
   void checkDirty() {
     if (!isLoaded) return;
-    // Length first: comparing a 100 KB buffer on every keystroke, for every
-    // open tab, adds up. Only a same-length edit needs the content compare.
-    final text = controller.text;
-    final isDirty = text.length != _savedContent.length || text != _savedContent;
+    final isDirty = !_savedHash.matches(controller.text);
     if (isDirty != dirty) {
       dirty = isDirty;
     }
   }
 
-  void markSaved() {
+  void markSaved([String? writtenContent]) {
     if (!isLoaded) return;
-    _savedContent = controller.text;
-    dirty = false;
+    final current = controller.text;
+    final saved = writtenContent ?? current;
+    _savedHash = _ContentHash.of(saved);
+    dirty = identical(current, saved) ? false : !_savedHash.matches(current);
   }
 
   void dispose() {
@@ -159,6 +248,7 @@ class TabManager extends ChangeNotifier {
   final FsService fs;
   final HighlightService highlight;
   final HighlightEngine engine;
+  final DraftJournal? draftJournal;
   SettingsStore? _settings;
 
   final List<EditorTab> tabs = [];
@@ -167,19 +257,34 @@ class TabManager extends ChangeNotifier {
 
   /// Maximum number of live [BCodeController]s. Clean background tabs beyond
   /// this are unloaded and reload from disk when selected.
-  final int maxLoadedTabs;
+  int maxLoadedTabs;
+
+  /// Maximum editable file size in bytes (adjustable for low-RAM devices).
+  int maxEditableBytes;
 
   int _useClock = 0;
   Timer? _persistTimer;
 
   static const _sessionSaveDelay = Duration(milliseconds: 300);
+  static const _draftSaveDelay = Duration(milliseconds: 300);
 
   TabManager({
     required this.fs,
     required this.highlight,
     required this.engine,
+    this.draftJournal,
     this.maxLoadedTabs = 5,
+    this.maxEditableBytes = 5 * 1024 * 1024,
   });
+
+  void configureMemoryBudget({
+    required int maxLoadedTabs,
+    required int maxEditableBytes,
+  }) {
+    this.maxLoadedTabs = maxLoadedTabs < 1 ? 1 : maxLoadedTabs;
+    this.maxEditableBytes = maxEditableBytes;
+    _enforceBudget();
+  }
 
   void attachSettings(SettingsStore settings) {
     _settings = settings;
@@ -198,19 +303,94 @@ class TabManager extends ChangeNotifier {
   /// save entirely, leaving A dirty with no pending write.
   void _scheduleAutoSave(EditorTab tab) {
     tab.autoSaveTimer?.cancel();
-    if (_settings == null || !_settings!.autoSave) return;
+    if (!tab.dirty || _settings == null || !_settings!.autoSave) return;
     tab.autoSaveTimer = Timer(Duration(milliseconds: _settings!.autoSaveDelayMs), () {
-      if (tabs.contains(tab)) save(tab);
+      if (tabs.contains(tab) && tab.dirty) save(tab);
     });
   }
 
+  void _scheduleDraftSave(EditorTab tab) {
+    if (draftJournal == null) return;
+    tab.draftTimer?.cancel();
+    tab.draftTimer = Timer(_draftSaveDelay, () {
+      if (tabs.contains(tab) && tab.isLoaded) {
+        unawaited(_writeTabDraft(tab));
+      }
+    });
+  }
+
+  Future<void> _writeTabDraft(EditorTab tab, {double? scrollOffset}) async {
+    final journal = draftJournal;
+    if (journal == null || !tab.isLoaded) return;
+    final sel = tab.controller.selection;
+    final scroll = scrollOffset ?? tab.pendingScrollOffset ?? 0;
+    try {
+      await journal.saveDraft(TabDraft(
+        filePath: tab.filePath,
+        text: tab.dirty ? tab.controller.text : null,
+        selectionBase: sel.baseOffset < 0 ? 0 : sel.baseOffset,
+        selectionExtent: sel.extentOffset < 0 ? 0 : sel.extentOffset,
+        scrollOffset: scroll,
+      ));
+    } catch (e) {
+      debugPrint('TabManager: draft save failed for "${tab.filePath}": $e');
+    }
+  }
+
+  /// Writes all dirty drafts and cursor/scroll metadata immediately without
+  /// touching real workspace files. Safe to call on `inactive`/`paused`.
+  Future<void> flushDrafts({double Function(String path)? scrollOffsetFor}) async {
+    if (draftJournal == null) return;
+    final tasks = <Future<void>>[];
+    final activeTab = active;
+    for (final tab in tabs) {
+      tab.draftTimer?.cancel();
+      tab.draftTimer = null;
+      if (!tab.isLoaded) continue;
+      if (tab.dirty || identical(tab, activeTab)) {
+        tasks.add(_writeTabDraft(
+          tab,
+          scrollOffset: scrollOffsetFor?.call(tab.filePath),
+        ));
+      }
+    }
+    if (tasks.isNotEmpty) {
+      await Future.wait(tasks);
+    }
+  }
+
+  Future<void> discardAllDrafts() async {
+    final journal = draftJournal;
+    if (journal == null) return;
+    for (final tab in tabs) {
+      tab.draftTimer?.cancel();
+      tab.draftTimer = null;
+      await journal.deleteDraft(tab.filePath);
+    }
+  }
+
+  void updateActiveScrollOffset(double offset) {
+    final tab = active;
+    if (tab == null || !tab.isLoaded) return;
+    tab.pendingScrollOffset = offset;
+    if (draftJournal != null) _scheduleDraftSave(tab);
+  }
+
   EditorTab? get active => (activeIndex >= 0 && activeIndex < tabs.length) ? tabs[activeIndex] : null;
+
+  bool _safeExists(String path) {
+    try {
+      return fs.exists(path);
+    } catch (_) {
+      return false;
+    }
+  }
 
   Future<void> restoreSession() async {
     try {
       _prefs = await SharedPreferences.getInstance();
       final saved = (_prefs?.getStringList('open_tabs') ?? const <String>[])
-          .where(fs.exists)
+          .where(_safeExists)
           .toSet()
           .toList();
       if (saved.isEmpty) return;
@@ -269,7 +449,11 @@ class TabManager extends ChangeNotifier {
         tabs.map((t) => t.filePath).toList(),
       );
       final current = active;
-      if (current != null) await prefs.setString('active_tab', current.filePath);
+      if (current != null) {
+        await prefs.setString('active_tab', current.filePath);
+      } else {
+        await prefs.remove('active_tab');
+      }
     } catch (e) {
       debugPrint('TabManager: failed to persist session: $e');
     }
@@ -297,14 +481,16 @@ class TabManager extends ChangeNotifier {
   }
 
   Future<String> _readContent(String path) async {
-    if (!fs.exists(path)) return '';
+    if (!_safeExists(path)) return '';
     // A multi-hundred-MB file would be decoded, highlighted in full, and then
     // duplicated in memory by EditorTab. Refuse rather than OOM.
     try {
       final length = await File(path).length();
-      if (length > 5 * 1024 * 1024) {
+      if (length > maxEditableBytes) {
+        final limitMb = (maxEditableBytes / (1024 * 1024)).toStringAsFixed(1);
         throw StateError(
-            'File is too large to edit (${length ~/ (1024 * 1024)} MB).');
+          'File is too large for this device\'s memory limit ($limitMb MB max).',
+        );
       }
     } catch (e) {
       if (e is StateError) rethrow;
@@ -315,7 +501,9 @@ class TabManager extends ChangeNotifier {
   Future<EditorTab> _createTab(String path) async {
     final languageId = await highlight.languageIdFor(path);
     final grammar = await engine.grammarFor(languageId);
-    final content = await _readContent(path);
+    final diskContent = await _readContent(path);
+    final draft = await draftJournal?.readDraft(path);
+    final content = (draft?.text != null) ? draft!.text! : diskContent;
     // Syntax highlighting runs synchronously on the UI isolate on every edit and
     // re-tokenizes the entire document (~4-6 ms/KB on a mid-range phone). The old
     // 256k cutoff allowed a 50 KB file to spend ~300 ms per keystroke. 40k keeps
@@ -325,8 +513,16 @@ class TabManager extends ChangeNotifier {
     final tab = EditorTab(
       filePath: path,
       content: content,
+      diskContent: diskContent,
       languageId: languageId,
       language: effectiveGrammar,
+      initialSelection: draft == null
+          ? null
+          : TextSelection(
+              baseOffset: draft.selectionBase,
+              extentOffset: draft.selectionExtent,
+            ),
+      pendingScrollOffset: draft?.scrollOffset,
     );
     tab.controller.addListener(_makeTabListener(tab));
     return tab;
@@ -336,12 +532,22 @@ class TabManager extends ChangeNotifier {
     if (tab.isLoaded) return;
     final languageId = tab.languageId ?? await highlight.languageIdFor(tab.filePath);
     final grammar = await engine.grammarFor(languageId);
-    final content = await _readContent(tab.filePath);
+    final diskContent = await _readContent(tab.filePath);
+    final draft = await draftJournal?.readDraft(tab.filePath);
+    final content = (draft?.text != null) ? draft!.text! : diskContent;
     final effectiveGrammar = content.length > 40000 ? null : grammar;
     tab.load(
       content: content,
+      diskContent: diskContent,
       languageId: languageId,
       language: effectiveGrammar,
+      initialSelection: draft == null
+          ? null
+          : TextSelection(
+              baseOffset: draft.selectionBase,
+              extentOffset: draft.selectionExtent,
+            ),
+      scrollOffset: draft?.scrollOffset,
     );
     tab.controller.addListener(_makeTabListener(tab));
   }
@@ -392,25 +598,35 @@ class TabManager extends ChangeNotifier {
 
   Future<void> save([EditorTab? tab]) async {
     final target = tab ?? active;
-    if (target == null || !target.isLoaded) return;
-    await fs.writeFile(target.filePath, target.controller.text);
-    target.markSaved();
-    notifyListeners();
-  }
-
-  Future<void> saveAll() async {
-    for (final tab in tabs) {
-      if (tab.dirty && tab.isLoaded) {
-        await fs.writeFile(tab.filePath, tab.controller.text);
-        tab.markSaved();
-      }
+    if (target == null || !target.isLoaded || !target.dirty) return;
+    final written = target.controller.text;
+    await fs.writeFile(target.filePath, written);
+    target.markSaved(written);
+    if (!target.dirty && draftJournal != null) {
+      await draftJournal!.clearBody(target.filePath);
     }
     notifyListeners();
   }
 
+  Future<void> saveAll() async {
+    var savedAny = false;
+    for (final tab in tabs) {
+      if (tab.dirty && tab.isLoaded) {
+        final written = tab.controller.text;
+        await fs.writeFile(tab.filePath, written);
+        tab.markSaved(written);
+        if (!tab.dirty && draftJournal != null) {
+          await draftJournal!.clearBody(tab.filePath);
+        }
+        savedAny = true;
+      }
+    }
+    if (savedAny) notifyListeners();
+  }
+
   bool get hasUnsavedChanges => tabs.any((t) => t.dirty);
 
-  Future<bool> close(int index) async {
+  Future<bool> close(int index, {bool discardDraft = false}) async {
     if (index < 0 || index >= tabs.length) return false;
     final closingActive = index == activeIndex;
     final closing = tabs[index];
@@ -432,6 +648,9 @@ class TabManager extends ChangeNotifier {
       }
     }
 
+    if ((!closing.dirty || discardDraft) && draftJournal != null) {
+      await draftJournal!.deleteDraft(closing.filePath);
+    }
     closing.dispose();
     tabs.removeAt(index);
 
@@ -454,7 +673,10 @@ class TabManager extends ChangeNotifier {
     return true;
   }
 
-  Future<void> closeAll() async {
+  Future<void> closeAll({bool discardDrafts = false}) async {
+    if (discardDrafts) {
+      await discardAllDrafts();
+    }
     for (final tab in tabs) {
       tab.dispose();
     }
@@ -504,7 +726,7 @@ class TabManager extends ChangeNotifier {
   Future<void> handleFileDeleted(String path) async {
     for (var i = tabs.length - 1; i >= 0; i--) {
       if (tabs[i].filePath == path || p.isWithin(path, tabs[i].filePath)) {
-        await close(i);
+        await close(i, discardDraft: true);
       }
     }
   }
@@ -519,18 +741,35 @@ class TabManager extends ChangeNotifier {
     _persistTimer?.cancel();
     for (final tab in tabs) {
       tab.autoSaveTimer?.cancel();
+      tab.draftTimer?.cancel();
     }
     super.dispose();
   }
 
   VoidCallback _makeTabListener(EditorTab tab) {
     return () {
-      final wasDirty = tab.dirty;
-      tab.checkDirty();
-      if (tab.dirty != wasDirty) {
-        notifyListeners();
+      final version = tab.controller.textVersion;
+      final textChanged = version != tab.lastObservedTextVersion;
+      if (textChanged) {
+        tab.lastObservedTextVersion = version;
+        final wasDirty = tab.dirty;
+        tab.checkDirty();
+        if (tab.dirty != wasDirty) {
+          notifyListeners();
+        }
+        if (tab.dirty) {
+          _scheduleAutoSave(tab);
+          _scheduleDraftSave(tab);
+        } else {
+          tab.autoSaveTimer?.cancel();
+          tab.autoSaveTimer = null;
+          if (draftJournal != null) {
+            unawaited(draftJournal!.clearBody(tab.filePath));
+          }
+        }
+      } else if (tab.dirty && draftJournal != null) {
+        _scheduleDraftSave(tab);
       }
-      _scheduleAutoSave(tab);
     };
   }
 }

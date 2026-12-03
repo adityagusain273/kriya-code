@@ -23,10 +23,10 @@ class _OnboardingPageState extends State<OnboardingPage>
   int _step = 0;
 
   late final AnimationController _welcomeAnim =
-      AnimationController(vsync: this, duration: const Duration(milliseconds: 900))
-        ..forward();
+      AnimationController(vsync: this, duration: const Duration(milliseconds: 900));
   late final AnimationController _langAnim =
       AnimationController(vsync: this, duration: const Duration(milliseconds: 600));
+  bool _animInitialized = false;
 
   final Set<String> _selectedLanguages = {};
   bool _createStarterExample = true;
@@ -41,6 +41,19 @@ class _OnboardingPageState extends State<OnboardingPage>
     super.initState();
     _downloads.addListener(_onDownloadChange);
     _loadPythonPreview();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_animInitialized) return;
+    _animInitialized = true;
+    if (MediaQuery.maybeDisableAnimationsOf(context) ?? false) {
+      _welcomeAnim.value = 1.0;
+      _langAnim.value = 1.0;
+    } else {
+      _welcomeAnim.forward();
+    }
   }
 
   void _onDownloadChange() {
@@ -75,9 +88,20 @@ class _OnboardingPageState extends State<OnboardingPage>
   }
 
   void _triggerPageAnim(int step) {
+    final disableAnim = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
     switch (step) {
+      case 0:
+        if (disableAnim) {
+          _welcomeAnim.value = 1.0;
+        } else {
+          _welcomeAnim.forward(from: 0);
+        }
       case 1:
-        _langAnim.forward(from: 0);
+        if (disableAnim) {
+          _langAnim.value = 1.0;
+        } else {
+          _langAnim.forward(from: 0);
+        }
       default:
         break;
     }
@@ -199,87 +223,101 @@ class _OnboardingPageState extends State<OnboardingPage>
           ],
         ),
       ),
-      child: Padding(
-        padding: const EdgeInsets.all(32),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            const Spacer(),
-            ScaleTransition(
-              scale: logoScale,
-              child: Container(
-                width: 110,
-                height: 110,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: cs.primary,
-                  boxShadow: [
-                    BoxShadow(
-                      color: cs.primary.withValues(alpha: 0.45),
-                      blurRadius: 32,
-                      spreadRadius: 6,
+      child: LayoutBuilder(
+        builder: (context, constraints) => SingleChildScrollView(
+          padding: const EdgeInsets.all(32),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              minHeight: (constraints.maxHeight - 64).clamp(0.0, double.infinity),
+            ),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                const SizedBox(height: 8),
+                Column(
+                  children: [
+                    Semantics(
+                      label: 'Kriya Code logo',
+                      child: ScaleTransition(
+                        scale: logoScale,
+                        child: Container(
+                          width: 110,
+                          height: 110,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: cs.primary,
+                            boxShadow: [
+                              BoxShadow(
+                                color: cs.primary.withValues(alpha: 0.45),
+                                blurRadius: 32,
+                                spreadRadius: 6,
+                              ),
+                            ],
+                          ),
+                          child: Center(
+                            child: Text(
+                              'K',
+                              style: TextStyle(
+                                fontSize: 58,
+                                fontWeight: FontWeight.w900,
+                                color: cs.onPrimary,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 32),
+                    FadeTransition(
+                      opacity: fade,
+                      child: Column(
+                        children: [
+                          Text(
+                            'Kriya',
+                            style: Theme.of(context).textTheme.displaySmall?.copyWith(
+                                  fontWeight: FontWeight.w900,
+                                ),
+                          ),
+                          const SizedBox(height: 10),
+                          Text(
+                            'Code. Build. Ship.\nRight from your phone.',
+                            textAlign: TextAlign.center,
+                            style: Theme.of(context).textTheme.bodyLarge?.copyWith(
+                                  color: cs.onSurfaceVariant,
+                                  height: 1.5,
+                                ),
+                          ),
+                        ],
+                      ),
                     ),
                   ],
                 ),
-                child: Center(
-                  child: Text(
-                    'B',
-                    style: TextStyle(
-                      fontSize: 58,
-                      fontWeight: FontWeight.w900,
-                      color: cs.onPrimary,
-                    ),
+                const SizedBox(height: 24),
+                FadeTransition(
+                  opacity: fade,
+                  child: Column(
+                    children: [
+                      FilledButton.icon(
+                        onPressed: _next,
+                        icon: const Icon(Icons.arrow_forward_rounded),
+                        label: const Text('Get Started'),
+                        style: FilledButton.styleFrom(
+                          minimumSize: const Size(220, 52),
+                          textStyle: const TextStyle(
+                              fontSize: 16, fontWeight: FontWeight.w600),
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      TextButton(
+                          onPressed: _skip, child: const Text('Skip setup')),
+                      const SizedBox(height: 20),
+                      _buildDots(cs),
+                    ],
                   ),
                 ),
-              ),
+              ],
             ),
-            const SizedBox(height: 32),
-            FadeTransition(
-              opacity: fade,
-              child: Column(
-                children: [
-                  Text(
-                    'Kriya',
-                    style: Theme.of(context).textTheme.displaySmall?.copyWith(
-                          fontWeight: FontWeight.w900,
-                        ),
-                  ),
-                  const SizedBox(height: 10),
-                  Text(
-                    'Code. Build. Ship.\nRight from your phone.',
-                    textAlign: TextAlign.center,
-                    style: Theme.of(context).textTheme.bodyLarge?.copyWith(
-                          color: cs.onSurfaceVariant,
-                          height: 1.5,
-                        ),
-                  ),
-                ],
-              ),
-            ),
-            const Spacer(),
-            FadeTransition(
-              opacity: fade,
-              child: Column(
-                children: [
-                  FilledButton.icon(
-                    onPressed: _next,
-                    icon: const Icon(Icons.arrow_forward_rounded),
-                    label: const Text('Get Started'),
-                    style: FilledButton.styleFrom(
-                      minimumSize: const Size(220, 52),
-                      textStyle: const TextStyle(
-                          fontSize: 16, fontWeight: FontWeight.w600),
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  TextButton(
-                      onPressed: _skip, child: const Text('Skip setup')),
-                  const SizedBox(height: 20),
-                  _buildDots(cs),
-                ],
-              ),
-            ),
-          ],
+          ),
         ),
       ),
     );
@@ -359,25 +397,30 @@ class _OnboardingPageState extends State<OnboardingPage>
                         curve: Curves.easeOut),
                   );
 
-                  return FadeTransition(
-                    opacity: anim,
-                    child: GestureDetector(
-                      onTap: () {
-                        setState(() {
-                          if (isSelected) {
-                            _selectedLanguages.remove(lang);
-                          } else {
-                            _selectedLanguages.add(lang);
-                          }
-                        });
-                        sl<SettingsStore>().primaryLanguages =
-                            _selectedLanguages.toList();
-                      },
-                      child: AnimatedContainer(
-                        duration: const Duration(milliseconds: 220),
-                        curve: Curves.easeOut,
-                        width: (MediaQuery.of(context).size.width - 40 - 8) / 2,
-                        constraints: const BoxConstraints(minHeight: 110),
+                  return Semantics(
+                    button: true,
+                    selected: isSelected,
+                    label: '${_languageDisplayName(lang)}, $subtitle',
+                    child: FadeTransition(
+                      opacity: anim,
+                      child: GestureDetector(
+                        onTap: () {
+                          setState(() {
+                            if (isSelected) {
+                              _selectedLanguages.remove(lang);
+                            } else {
+                              _selectedLanguages.add(lang);
+                            }
+                          });
+                          sl<SettingsStore>().primaryLanguages =
+                              _selectedLanguages.toList();
+                        },
+                        child: AnimatedContainer(
+                          duration: const Duration(milliseconds: 220),
+                          curve: Curves.easeOut,
+                          width: ((MediaQuery.of(context).size.width - 40 - 8) / 2)
+                              .clamp(130.0, 220.0),
+                          constraints: const BoxConstraints(minHeight: 110),
                         decoration: BoxDecoration(
                           borderRadius: BorderRadius.circular(14),
                           color: isSelected
@@ -463,6 +506,7 @@ class _OnboardingPageState extends State<OnboardingPage>
                         ),
                       ),
                     ),
+                  ),
                   );
                 }),
               ),
@@ -499,8 +543,12 @@ class _OnboardingPageState extends State<OnboardingPage>
     required String subtitle,
     required VoidCallback onTap,
   }) {
-    return InkWell(
-      onTap: onTap,
+    return Semantics(
+      button: true,
+      selected: selected,
+      label: '$title. $subtitle',
+      child: InkWell(
+        onTap: onTap,
       borderRadius: BorderRadius.circular(16),
       child: Container(
         padding: const EdgeInsets.all(16),
@@ -538,6 +586,7 @@ class _OnboardingPageState extends State<OnboardingPage>
           ],
         ),
       ),
+    ),
     );
   }
 
@@ -691,77 +740,93 @@ class _OnboardingPageState extends State<OnboardingPage>
   }
 
   Widget _buildQuickStart(ColorScheme cs) {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(24, 24, 24, 16),
-      child: Column(
-        children: [
-          const Spacer(),
-          Container(
-            width: 76,
-            height: 76,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              color: cs.primaryContainer,
-            ),
-            child: Icon(Icons.rocket_launch_rounded, size: 38, color: cs.primary),
+    return LayoutBuilder(
+      builder: (context, constraints) => SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(24, 24, 24, 16),
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            minHeight: (constraints.maxHeight - 40).clamp(0.0, double.infinity),
           ),
-          const SizedBox(height: 20),
-          Text(
-            "You're ready to code!",
-            style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-                  fontWeight: FontWeight.w800,
-                ),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              const SizedBox(height: 8),
+              Column(
+                children: [
+                  Container(
+                    width: 76,
+                    height: 76,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: cs.primaryContainer,
+                    ),
+                    child: Icon(Icons.rocket_launch_rounded, size: 38, color: cs.primary),
+                  ),
+                  const SizedBox(height: 20),
+                  Text(
+                    "You're ready to code!",
+                    style: Theme.of(context).textTheme.headlineSmall?.copyWith(
+                          fontWeight: FontWeight.w800,
+                        ),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    'Kriya is configured for you. Choose how you want to start:',
+                    textAlign: TextAlign.center,
+                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                          color: cs.onSurfaceVariant,
+                        ),
+                  ),
+                  const SizedBox(height: 24),
+                  _starterOptionCard(
+                    cs: cs,
+                    selected: _createStarterExample,
+                    icon: Icons.play_circle_filled_rounded,
+                    iconColor: const Color(0xFF4CAF50),
+                    title: 'Try a Starter Example',
+                    subtitle: 'Opens a working Hello World file ready to run with the top Play button',
+                    onTap: () => setState(() => _createStarterExample = true),
+                  ),
+                  if (_createStarterExample &&
+                      !(_selectedLanguages.contains('html') ||
+                          _selectedLanguages.contains('javascript')))
+                    _buildPythonRuntimeCard(cs),
+                  const SizedBox(height: 12),
+                  _starterOptionCard(
+                    cs: cs,
+                    selected: !_createStarterExample,
+                    icon: Icons.note_add_outlined,
+                    iconColor: cs.primary,
+                    title: 'Blank Workspace',
+                    subtitle: 'Start with an empty workspace and create or import your own files',
+                    onTap: () => setState(() => _createStarterExample = false),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 20),
+              Column(
+                children: [
+                  FilledButton.icon(
+                    onPressed: () async {
+                      if (_createStarterExample) {
+                        await _createStarterFile();
+                      }
+                      _finish();
+                    },
+                    icon: const Icon(Icons.arrow_forward_rounded),
+                    label: const Text('Start Coding'),
+                    style: FilledButton.styleFrom(
+                      minimumSize: const Size(double.infinity, 50),
+                      textStyle: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  _buildDots(cs),
+                ],
+              ),
+            ],
           ),
-          const SizedBox(height: 8),
-          Text(
-            'Kriya is configured for you. Choose how you want to start:',
-            textAlign: TextAlign.center,
-            style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                  color: cs.onSurfaceVariant,
-                ),
-          ),
-          const SizedBox(height: 24),
-          _starterOptionCard(
-            cs: cs,
-            selected: _createStarterExample,
-            icon: Icons.play_circle_filled_rounded,
-            iconColor: const Color(0xFF4CAF50),
-            title: 'Try a Starter Example',
-            subtitle: 'Opens a working Hello World file ready to run with the top Play button',
-            onTap: () => setState(() => _createStarterExample = true),
-          ),
-          if (_createStarterExample &&
-              !(_selectedLanguages.contains('html') ||
-                  _selectedLanguages.contains('javascript')))
-            _buildPythonRuntimeCard(cs),
-          const SizedBox(height: 12),
-          _starterOptionCard(
-            cs: cs,
-            selected: !_createStarterExample,
-            icon: Icons.note_add_outlined,
-            iconColor: cs.primary,
-            title: 'Blank Workspace',
-            subtitle: 'Start with an empty workspace and create or import your own files',
-            onTap: () => setState(() => _createStarterExample = false),
-          ),
-          const Spacer(),
-          FilledButton.icon(
-            onPressed: () async {
-              if (_createStarterExample) {
-                await _createStarterFile();
-              }
-              _finish();
-            },
-            icon: const Icon(Icons.arrow_forward_rounded),
-            label: const Text('Start Coding'),
-            style: FilledButton.styleFrom(
-              minimumSize: const Size(double.infinity, 50),
-              textStyle: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
-            ),
-          ),
-          const SizedBox(height: 12),
-          _buildDots(cs),
-        ],
+        ),
       ),
     );
   }
@@ -782,6 +847,22 @@ class _OnboardingPageState extends State<OnboardingPage>
         return 'C++';
       case 'c':
         return 'C';
+      case 'csharp':
+        return 'C#';
+      case 'php':
+        return 'PHP';
+      case 'ruby':
+        return 'Ruby';
+      case 'rust':
+        return 'Rust';
+      case 'go':
+        return 'Go';
+      case 'kotlin':
+        return 'Kotlin';
+      case 'swift':
+        return 'Swift';
+      case 'bash':
+        return 'Bash';
       case 'html':
         return 'HTML';
       case 'css':
