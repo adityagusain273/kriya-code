@@ -308,6 +308,217 @@ void main() {
     });
   });
 
+  group('AiService Live Model Sync', () {
+    late SharedPreferences prefs;
+
+    setUp(() async {
+      FlutterSecureStorage.setMockInitialValues({});
+      SharedPreferences.setMockInitialValues({});
+      prefs = await SharedPreferences.getInstance();
+    });
+
+    test('syncs live models for all 6 providers with proper endpoints and filters', () async {
+      final requestedHosts = <String>[];
+      final mockClient = MockClient((request) async {
+        requestedHosts.add('${request.url.host}${request.url.path}');
+        if (request.url.host == 'generativelanguage.googleapis.com') {
+          expect(request.url.queryParameters['key'], equals('AIzaSyncKey'));
+          return http.Response(
+            jsonEncode({
+              'models': [
+                {
+                  'name': 'models/gemini-4-hydrogen',
+                  'supportedGenerationMethods': ['generateContent'],
+                },
+                {
+                  'name': 'models/text-embedding-004',
+                  'supportedGenerationMethods': ['embedContent'],
+                },
+              ]
+            }),
+            200,
+          );
+        }
+        if (request.url.host == 'api.groq.com') {
+          expect(request.headers['authorization'], equals('Bearer gsk_sync'));
+          return http.Response(
+            jsonEncode({
+              'data': [
+                {'id': 'llama-3.3-70b-versatile'},
+                {'id': 'openai/gpt-oss-120b'},
+                {'id': 'whisper-large-v3'},
+              ]
+            }),
+            200,
+          );
+        }
+        if (request.url.host == 'openrouter.ai') {
+          return http.Response(
+            jsonEncode({
+              'data': [
+                {'id': 'openrouter/free'},
+                {'id': 'google/gemma-4-31b-it:free'},
+              ]
+            }),
+            200,
+          );
+        }
+        if (request.url.host == 'models.github.ai') {
+          return http.Response(
+            jsonEncode([
+              {'id': 'gpt-6.2-sol'},
+              {'id': 'Phi-4'},
+            ]),
+            200,
+          );
+        }
+        if (request.url.host == 'api.openai.com') {
+          expect(request.headers['authorization'], equals('Bearer sk-sync'));
+          return http.Response(
+            jsonEncode({
+              'data': [
+                {'id': 'gpt-6.2-sol'},
+                {'id': 'o4-mini'},
+                {'id': 'chatgpt-4o-latest'},
+                {'id': 'text-embedding-3-large'},
+                {'id': 'whisper-1'},
+                {'id': 'dall-e-3'},
+                {'id': 'tts-1'},
+                {'id': 'omni-moderation-latest'},
+                {'id': 'gpt-4o-realtime-preview'},
+                {'id': 'gpt-image-1'},
+              ]
+            }),
+            200,
+          );
+        }
+        if (request.url.host == 'api.anthropic.com') {
+          expect(request.headers['x-api-key'], equals('sk-ant-sync'));
+          expect(request.headers['anthropic-version'], equals('2023-06-01'));
+          return http.Response(
+            jsonEncode({
+              'data': [
+                {'id': 'claude-sonnet-5-5'},
+                {'id': 'claude-haiku-5-5'},
+              ]
+            }),
+            200,
+          );
+        }
+        return http.Response('Not found', 404);
+      });
+
+      final service = AiService(prefs: prefs, client: mockClient);
+      await service.setApiKeyForProvider(AiProvider.gemini, 'AIzaSyncKey');
+      await service.setApiKeyForProvider(AiProvider.groq, 'gsk_sync');
+      await service.setApiKeyForProvider(AiProvider.openAi, 'sk-sync');
+      await service.setApiKeyForProvider(AiProvider.anthropic, 'sk-ant-sync');
+
+      expect(
+        await service.syncModelsForProvider(AiProvider.gemini),
+        equals(['gemini-4-hydrogen']),
+      );
+      expect(
+        await service.syncModelsForProvider(AiProvider.groq),
+        equals(['llama-3.3-70b-versatile', 'openai/gpt-oss-120b']),
+      );
+      expect(
+        await service.syncModelsForProvider(AiProvider.openRouter),
+        equals(['openrouter/free', 'google/gemma-4-31b-it:free']),
+      );
+      expect(
+        await service.syncModelsForProvider(AiProvider.github),
+        equals(['gpt-6.2-sol', 'Phi-4']),
+      );
+      expect(
+        await service.syncModelsForProvider(AiProvider.openAi),
+        equals(['gpt-6.2-sol', 'o4-mini', 'chatgpt-4o-latest']),
+      );
+      expect(
+        await service.syncModelsForProvider(AiProvider.anthropic),
+        equals(['claude-sonnet-5-5', 'claude-haiku-5-5']),
+      );
+
+      expect(requestedHosts.length, equals(6));
+    });
+
+    test('replaces cached list removing decommissioned models and auto-falls back selected model', () async {
+      final mockClient = MockClient((request) async {
+        return http.Response(
+          jsonEncode({
+            'data': [
+              {'id': 'llama-3.3-70b-versatile'},
+              {'id': 'openai/gpt-oss-120b'},
+            ]
+          }),
+          200,
+        );
+      });
+
+      final service = AiService(prefs: prefs, client: mockClient);
+      await service.setApiKeyForProvider(AiProvider.groq, 'gsk_sync');
+      await service.setModelForProvider(AiProvider.groq, 'mixtral-8x7b-32768');
+
+      final synced = await service.syncModelsForProvider(AiProvider.groq);
+      expect(synced, equals(['llama-3.3-70b-versatile', 'openai/gpt-oss-120b']));
+      expect(synced, isNot(contains('mixtral-8x7b-32768')));
+      expect(service.getModelsForProvider(AiProvider.groq), equals(synced));
+      expect(service.getModelForProvider(AiProvider.groq), equals('llama-3.3-70b-versatile'));
+    });
+
+    test('reuses 24h cache unless force is true and refreshes when expired', () async {
+      var callCount = 0;
+      final mockClient = MockClient((request) async {
+        callCount++;
+        return http.Response(
+          jsonEncode({
+            'data': [
+              {'id': 'model-v$callCount'},
+            ]
+          }),
+          200,
+        );
+      });
+
+      final service = AiService(prefs: prefs, client: mockClient);
+
+      final first = await service.syncModelsForProvider(AiProvider.openRouter);
+      expect(first, equals(['model-v1']));
+      expect(callCount, equals(1));
+
+      final cached = await service.syncModelsForProvider(AiProvider.openRouter);
+      expect(cached, equals(['model-v1']));
+      expect(callCount, equals(1));
+
+      final forced = await service.syncModelsForProvider(AiProvider.openRouter, force: true);
+      expect(forced, equals(['model-v2']));
+      expect(callCount, equals(2));
+
+      final expiredTs = DateTime.now().subtract(const Duration(hours: 25)).millisecondsSinceEpoch;
+      await prefs.setInt('ai_synced_models_ts_${AiProvider.openRouter.name}', expiredTs);
+
+      final refreshed = await service.syncModelsForProvider(AiProvider.openRouter);
+      expect(refreshed, equals(['model-v3']));
+      expect(callCount, equals(3));
+    });
+
+    test('gracefully keeps cached or default models on network failure or missing key', () async {
+      final mockClient = MockClient((request) async {
+        return http.Response('Server Error', 500);
+      });
+
+      final service = AiService(prefs: prefs, client: mockClient);
+
+      // Missing key for Groq should not hit network and should return defaults.
+      final groqModels = await service.syncModelsForProvider(AiProvider.groq);
+      expect(groqModels, equals(AiService.defaultModelsByProvider[AiProvider.groq]));
+
+      // Network failure for OpenRouter should fall back to defaults (or existing cache).
+      final orModels = await service.syncModelsForProvider(AiProvider.openRouter);
+      expect(orModels, equals(AiService.defaultModelsByProvider[AiProvider.openRouter]));
+    });
+  });
+
   group('KriyaAiContext', () {
     test('builds contextual system prompt with mobile and Kriya Code awareness', () {
       final prompt = KriyaAiContext.buildSystemPrompt(

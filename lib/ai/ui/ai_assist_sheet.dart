@@ -189,11 +189,24 @@ class _AiAssistSheetState extends State<AiAssistSheet> {
       } else if (provider != AiProvider.unknown) {
         model = ai.getModelForProvider(provider);
       }
+      if (!mounted) return;
       setState(() {
         _configuredKey = key;
         _detectedProvider = provider;
         _verifiedModel = model;
       });
+
+      if (provider != AiProvider.unknown) {
+        unawaited(
+          ai.syncModelsForProvider(provider).then((_) {
+            if (!mounted) return;
+            final updated = ai.getModelForProvider(provider);
+            if (updated.isNotEmpty && updated != _verifiedModel) {
+              setState(() => _verifiedModel = updated);
+            }
+          }),
+        );
+      }
 
       if (key != null &&
           widget.defaultPrompt != null &&
@@ -389,6 +402,7 @@ class _AiAssistSheetState extends State<AiAssistSheet> {
             activeModel = await ai.resolveActiveGeminiModel(_configuredKey!);
           } catch (_) {}
         }
+        if (!mounted) return;
         setState(() {
           _messages.add(AiChatMessage(role: 'assistant', content: res));
           _loading = false;

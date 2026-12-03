@@ -218,72 +218,14 @@ class _GitWorkspacePageState extends State<GitWorkspacePage> {
 
     if (_disposed || !mounted) return;
     final current = _targetBranch;
-    final controller = TextEditingController();
+    final localBranches = local.valueOrNull ?? const <String>[];
 
     final chosen = await showDialog<String>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text('Branches · $current'),
-        content: SizedBox(
-          width: double.maxFinite,
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxHeight: 360),
-            child: ListView(
-              shrinkWrap: true,
-              children: [
-                for (final name in local.valueOrNull ?? const <String>[])
-                  ListTile(
-                    dense: true,
-                    title: Text(name),
-                    trailing: name == current
-                        ? const Text('current', style: TextStyle(fontSize: 11))
-                        : const Icon(Icons.swap_horiz, size: 18),
-                    onTap: name == current
-                        ? null
-                        : () => Navigator.pop(ctx, 'switch:$name'),
-                  ),
-                if (remotes.isNotEmpty) ...[
-                  const Divider(),
-                  const ListTile(
-                    dense: true,
-                    title: Text('Remote', style: TextStyle(fontSize: 12)),
-                  ),
-                  for (final name in remotes)
-                    ListTile(
-                      dense: true,
-                      title: Text(name, style: const TextStyle(fontSize: 13)),
-                      subtitle: const Text(
-                        'tap to merge',
-                        style: TextStyle(fontSize: 11),
-                      ),
-                      onTap: () => Navigator.pop(ctx, 'merge:$name'),
-                    ),
-                ],
-                const Divider(),
-                TextField(
-                  controller: controller,
-                  decoration: InputDecoration(
-                    hintText: 'New branch from $current',
-                    isDense: true,
-                  ),
-                  onSubmitted: (value) =>
-                      Navigator.pop(ctx, 'create:${value.trim()}'),
-                ),
-              ],
-            ),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Close'),
-          ),
-          FilledButton(
-            onPressed: () =>
-                Navigator.pop(ctx, 'create:${controller.text.trim()}'),
-            child: const Text('Create'),
-          ),
-        ],
+      builder: (_) => _BranchDialog(
+        current: current,
+        localBranches: localBranches,
+        remoteBranches: remotes,
       ),
     );
 
@@ -359,30 +301,14 @@ class _GitWorkspacePageState extends State<GitWorkspacePage> {
   }
 
   Future<void> _commitDialog() async {
-    final messageController = TextEditingController();
     final identity = sl<GitIdentityProvider>().identity;
-    final confirmed = await showDialog<bool>(
+    final message = await showDialog<String>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Commit changes'),
-        content: TextField(
-          controller: messageController,
-          autofocus: true,
-          decoration: const InputDecoration(hintText: 'Commit message'),
-          maxLines: 2,
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-          FilledButton(
-              onPressed: () =>
-                  messageController.text.trim().isEmpty ? null : Navigator.pop(ctx, true),
-              child: const Text('Commit')),
-        ],
-      ),
+      builder: (_) => const _CommitDialog(),
     );
-    if (confirmed != true || _repo == null) return;
+    if (message == null || message.isEmpty || _repo == null) return;
     await _action('Commit', () async {
-      final r = await _git.commitAll(_repo!, messageController.text.trim(), identity);
+      final r = await _git.commitAll(_repo!, message, identity);
       return r;
     });
   }
@@ -490,5 +416,140 @@ class _GitWorkspacePageState extends State<GitWorkspacePage> {
     _repo = null;
     repo?.free();
     super.dispose();
+  }
+}
+
+class _BranchDialog extends StatefulWidget {
+  final String current;
+  final List<String> localBranches;
+  final List<String> remoteBranches;
+
+  const _BranchDialog({
+    required this.current,
+    required this.localBranches,
+    required this.remoteBranches,
+  });
+
+  @override
+  State<_BranchDialog> createState() => _BranchDialogState();
+}
+
+class _BranchDialogState extends State<_BranchDialog> {
+  final _controller = TextEditingController();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Text('Branches · ${widget.current}'),
+      content: SizedBox(
+        width: double.maxFinite,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxHeight: 360),
+          child: ListView(
+            shrinkWrap: true,
+            children: [
+              for (final name in widget.localBranches)
+                ListTile(
+                  dense: true,
+                  title: Text(name),
+                  trailing: name == widget.current
+                      ? const Text('current', style: TextStyle(fontSize: 11))
+                      : const Icon(Icons.swap_horiz, size: 18),
+                  onTap: name == widget.current
+                      ? null
+                      : () => Navigator.pop(context, 'switch:$name'),
+                ),
+              if (widget.remoteBranches.isNotEmpty) ...[
+                const Divider(),
+                const ListTile(
+                  dense: true,
+                  title: Text('Remote', style: TextStyle(fontSize: 12)),
+                ),
+                for (final name in widget.remoteBranches)
+                  ListTile(
+                    dense: true,
+                    title: Text(name, style: const TextStyle(fontSize: 13)),
+                    subtitle: const Text(
+                      'tap to merge',
+                      style: TextStyle(fontSize: 11),
+                    ),
+                    onTap: () => Navigator.pop(context, 'merge:$name'),
+                  ),
+              ],
+              const Divider(),
+              TextField(
+                controller: _controller,
+                decoration: InputDecoration(
+                  hintText: 'New branch from ${widget.current}',
+                  isDense: true,
+                ),
+                onSubmitted: (value) =>
+                    Navigator.pop(context, 'create:${value.trim()}'),
+              ),
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Close'),
+        ),
+        FilledButton(
+          onPressed: () =>
+              Navigator.pop(context, 'create:${_controller.text.trim()}'),
+          child: const Text('Create'),
+        ),
+      ],
+    );
+  }
+}
+
+class _CommitDialog extends StatefulWidget {
+  const _CommitDialog();
+
+  @override
+  State<_CommitDialog> createState() => _CommitDialogState();
+}
+
+class _CommitDialogState extends State<_CommitDialog> {
+  final _controller = TextEditingController();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Commit changes'),
+      content: TextField(
+        controller: _controller,
+        autofocus: true,
+        decoration: const InputDecoration(hintText: 'Commit message'),
+        maxLines: 2,
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: () {
+            final msg = _controller.text.trim();
+            if (msg.isNotEmpty) Navigator.pop(context, msg);
+          },
+          child: const Text('Commit'),
+        ),
+      ],
+    );
   }
 }

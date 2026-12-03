@@ -25,112 +25,128 @@ Future<bool> showProPaywallSheet(BuildContext context) async {
   return result ?? false;
 }
 
-Future<bool?> showLicenseInputDialog(BuildContext context) async {
-  final controller = TextEditingController();
-  try {
-    return await showDialog<bool>(
-      context: context,
-      builder: (dialogCtx) {
-        String? errorText;
-        return StatefulBuilder(
-          builder: (context, setState) {
-            return AlertDialog(
-              backgroundColor: const Color(0xFF161B22),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(18),
-                side: const BorderSide(color: Color(0xFF30363D)),
+Future<bool?> showLicenseInputDialog(BuildContext context) {
+  return showDialog<bool>(
+    context: context,
+    builder: (_) => _LicenseInputDialog(parentContext: context),
+  );
+}
+
+class _LicenseInputDialog extends StatefulWidget {
+  final BuildContext parentContext;
+
+  const _LicenseInputDialog({required this.parentContext});
+
+  @override
+  State<_LicenseInputDialog> createState() => _LicenseInputDialogState();
+}
+
+class _LicenseInputDialogState extends State<_LicenseInputDialog> {
+  final _controller = TextEditingController();
+  String? _errorText;
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  Future<void> _activate() async {
+    final text = _controller.text.replaceAll(RegExp(r'\s+'), '');
+    if (text.isEmpty) {
+      setState(() => _errorText = 'Please paste your license key');
+      return;
+    }
+    if (!sl.isRegistered<EntitlementService>()) {
+      setState(() => _errorText = 'Licensing service unavailable');
+      return;
+    }
+    final entitlements = sl<EntitlementService>();
+    final result = await entitlements.activateWithLicenseKey(text);
+    if (!mounted) return;
+    if (result.isValid) {
+      Navigator.of(context).pop(true);
+      if (widget.parentContext.mounted) {
+        ScaffoldMessenger.of(widget.parentContext).showSnackBar(
+          const SnackBar(
+            content: Text('🎉 Kriya Pro activated! All features unlocked.'),
+            duration: Duration(seconds: 4),
+          ),
+        );
+      }
+      return;
+    }
+    setState(() => _errorText = result.errorMessage ?? 'Invalid or corrupted license key');
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      backgroundColor: const Color(0xFF161B22),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(18),
+        side: const BorderSide(color: Color(0xFF30363D)),
+      ),
+      title: const Row(
+        children: [
+          Icon(Icons.key_rounded, color: Color(0xFF00E676), size: 22),
+          SizedBox(width: 8),
+          Text(
+            'Enter License Key',
+            style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold),
+          ),
+        ],
+      ),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            'Paste your Pro license key (starts with KRIYA. or BCODE.) to activate offline:',
+            style: TextStyle(color: Colors.white70, fontSize: 13, height: 1.4),
+          ),
+          const SizedBox(height: 14),
+          TextField(
+            controller: _controller,
+            maxLines: 3,
+            autofocus: true,
+            style: const TextStyle(color: Colors.white, fontSize: 12, fontFamily: 'monospace'),
+            decoration: InputDecoration(
+              hintText: 'KRIYA.payload.signature',
+              hintStyle: const TextStyle(color: Colors.white30, fontSize: 11),
+              filled: true,
+              fillColor: const Color(0xFF0D1117),
+              errorText: _errorText,
+              errorMaxLines: 2,
+              contentPadding: const EdgeInsets.all(12),
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(10),
+                borderSide: const BorderSide(color: Color(0xFF30363D)),
               ),
-              title: const Row(
-                children: [
-                  Icon(Icons.key_rounded, color: Color(0xFF00E676), size: 22),
-                  SizedBox(width: 8),
-                  Text(
-                    'Enter License Key',
-                    style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold),
-                  ),
-                ],
+              focusedBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(10),
+                borderSide: const BorderSide(color: Color(0xFF00E676)),
               ),
-              content: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text(
-                    'Paste your Pro license key (starts with KRIYA. or BCODE.) to activate offline:',
-                    style: TextStyle(color: Colors.white70, fontSize: 13, height: 1.4),
-                  ),
-                  const SizedBox(height: 14),
-                  TextField(
-                    controller: controller,
-                    maxLines: 3,
-                    autofocus: true,
-                    style: const TextStyle(color: Colors.white, fontSize: 12, fontFamily: 'monospace'),
-                    decoration: InputDecoration(
-                      hintText: 'KRIYA.payload.signature',
-                    hintStyle: const TextStyle(color: Colors.white30, fontSize: 11),
-                    filled: true,
-                    fillColor: const Color(0xFF0D1117),
-                    errorText: errorText,
-                    errorMaxLines: 2,
-                    contentPadding: const EdgeInsets.all(12),
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(10),
-                      borderSide: const BorderSide(color: Color(0xFF30363D)),
-                    ),
-                    focusedBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(10),
-                      borderSide: const BorderSide(color: Color(0xFF00E676)),
-                    ),
-                  ),
-                ),
-              ],
             ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.of(dialogCtx).pop(false),
-                child: const Text('Cancel', style: TextStyle(color: Colors.white60)),
-              ),
-              FilledButton(
-                style: FilledButton.styleFrom(
-                  backgroundColor: const Color(0xFF00E676),
-                  foregroundColor: Colors.black,
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                ),
-                onPressed: () async {
-                  final text = controller.text.replaceAll(RegExp(r'\s+'), '');
-                  if (text.isEmpty) {
-                    setState(() => errorText = 'Please paste your license key');
-                    return;
-                  }
-                  if (sl.isRegistered<EntitlementService>()) {
-                    final entitlements = sl<EntitlementService>();
-                    final result = await entitlements.activateWithLicenseKey(text);
-                    if (result.isValid) {
-                      if (dialogCtx.mounted) Navigator.of(dialogCtx).pop(true);
-                      if (context.mounted) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(
-                            content: Text('🎉 Kriya Pro activated! All features unlocked.'),
-                            duration: Duration(seconds: 4),
-                          ),
-                        );
-                      }
-                      return;
-                    }
-                    setState(() => errorText = result.errorMessage ?? 'Invalid or corrupted license key');
-                    return;
-                  }
-                  setState(() => errorText = 'Licensing service unavailable');
-                },
-                child: const Text('Activate', style: TextStyle(fontWeight: FontWeight.bold)),
-              ),
-            ],
-          );
-        },
-      );
-    },
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(false),
+          child: const Text('Cancel', style: TextStyle(color: Colors.white60)),
+        ),
+        FilledButton(
+          style: FilledButton.styleFrom(
+            backgroundColor: const Color(0xFF00E676),
+            foregroundColor: Colors.black,
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+          ),
+          onPressed: _activate,
+          child: const Text('Activate', style: TextStyle(fontWeight: FontWeight.bold)),
+        ),
+      ],
     );
-  } finally {
-    controller.dispose();
   }
 }
 
