@@ -794,6 +794,7 @@ class UpiScanPaySheet extends StatelessWidget {
                           width: 160,
                           height: 160,
                           fit: BoxFit.contain,
+                          semanticLabel: 'Kriya Pro UPI payment QR code',
                         ),
                       ),
                     ),

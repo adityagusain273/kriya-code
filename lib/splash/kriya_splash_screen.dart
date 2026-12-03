@@ -202,6 +202,7 @@ class _KriyaSplashScreenState extends State<KriyaSplashScreen>
                                 width: 88,
                                 height: 88,
                                 fit: BoxFit.cover,
+                                semanticLabel: 'Kriya Code logo',
                                 errorBuilder: (_, __, ___) => const Center(
                                   child: Icon(
                                     Icons.code_rounded,

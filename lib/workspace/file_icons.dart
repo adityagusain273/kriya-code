@@ -26,7 +26,12 @@ class FileTypeIcon extends StatelessWidget {
   Widget build(BuildContext context) {
     final asset = spec.asset;
     if (asset != null) {
-      return SvgPicture.asset(asset, width: size, height: size);
+      return SvgPicture.asset(
+        asset,
+        width: size,
+        height: size,
+        semanticsLabel: 'File type icon',
+      );
     }
     return Icon(spec.icon, size: size, color: spec.color);
   }
