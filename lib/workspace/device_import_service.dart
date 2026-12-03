@@ -20,12 +20,14 @@ class DeviceImport {
   /// The import still succeeded, so this must not be presented as a failure — but
   /// silently claiming a project arrived in full when it did not is worse.
   final bool truncated;
+  final bool linked;
 
   const DeviceImport({
     required this.path,
     required this.files,
     required this.bytes,
     this.truncated = false,
+    this.linked = false,
   });
 }
 
@@ -94,6 +96,7 @@ class DeviceImportService {
         files: _asInt(raw['files']),
         bytes: _asInt(raw['bytes']),
         truncated: raw['truncated'] == true,
+        linked: raw['linked'] == true,
       );
     } on MissingPluginException {
       return null;
@@ -118,6 +121,40 @@ class DeviceImportService {
           }) ??
           false;
     } on MissingPluginException {
+      return false;
+    }
+  }
+
+  Future<bool> syncCreateDirectory(String path) =>
+      _invokeBool('syncCreateDirectory', {'path': path});
+
+  Future<bool> syncWriteFile(String path) =>
+      _invokeBool('syncWriteFile', {'path': path});
+
+  Future<bool> syncRename(String oldPath, String newPath, String newName) =>
+      _invokeBool('syncRename', {
+        'oldPath': oldPath,
+        'newPath': newPath,
+        'newName': newName,
+      });
+
+  Future<bool> syncMove(String fromPath, String toDirPath, String newPath) =>
+      _invokeBool('syncMove', {
+        'fromPath': fromPath,
+        'toDirPath': toDirPath,
+        'newPath': newPath,
+      });
+
+  Future<bool> syncDelete(String path) =>
+      _invokeBool('syncDelete', {'path': path});
+
+  Future<bool> isLinkedFolder(String path) =>
+      _invokeBool('isLinkedFolder', {'path': path});
+
+  Future<bool> _invokeBool(String method, Map<String, Object?> args) async {
+    try {
+      return await _channel.invokeMethod<bool>(method, args) ?? false;
+    } catch (_) {
       return false;
     }
   }

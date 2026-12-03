@@ -26,6 +26,7 @@ class MainActivity : FlutterActivity() {
     private val importFolderRequestCode = 4004
 
     private var safChannel: MethodChannel? = null
+    private lateinit var safSyncManager: SafSyncManager
     private var pendingImport: MethodChannel.Result? = null
     private var pendingImportFolder: MethodChannel.Result? = null
     private var pendingExport: MethodChannel.Result? = null
@@ -45,12 +46,18 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        safSyncManager = SafSyncManager(this)
         ExecPlugin.register(flutterEngine.dartExecutor.binaryMessenger, this)
         TermuxPlugin.register(flutterEngine.dartExecutor.binaryMessenger, this)
         TermuxPlugin.attachActivity(this)
         IntegrityPlugin.register(flutterEngine.dartExecutor.binaryMessenger, this)
         StoragePlugin.register(flutterEngine.dartExecutor.binaryMessenger)
         registerSafChannel(flutterEngine.dartExecutor.binaryMessenger)
+    }
+
+    override fun onDestroy() {
+        TermuxPlugin.detachActivity(this)
+        super.onDestroy()
     }
 
     /**
@@ -153,6 +160,8 @@ class MainActivity : FlutterActivity() {
                     val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
                         addFlags(
                             Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                                Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                                Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or
                                 Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
                         )
                     }
@@ -202,6 +211,70 @@ class MainActivity : FlutterActivity() {
                         }
                         startActivityForResult(intent, exportRequestCode)
                     }
+                }
+
+                "syncCreateDirectory" -> {
+                    val path = call.argument<String>("path")
+                    if (path == null) {
+                        result.success(false)
+                    } else {
+                        safSyncManager.runAsync({ safSyncManager.syncCreateDirectory(path) }) {
+                            result.success(it)
+                        }
+                    }
+                }
+
+                "syncWriteFile" -> {
+                    val path = call.argument<String>("path")
+                    if (path == null) {
+                        result.success(false)
+                    } else {
+                        safSyncManager.runAsync({ safSyncManager.syncWriteFile(path) }) {
+                            result.success(it)
+                        }
+                    }
+                }
+
+                "syncRename" -> {
+                    val oldPath = call.argument<String>("oldPath")
+                    val newPath = call.argument<String>("newPath")
+                    val newName = call.argument<String>("newName")
+                    if (oldPath == null || newPath == null || newName == null) {
+                        result.success(false)
+                    } else {
+                        safSyncManager.runAsync({
+                            safSyncManager.syncRename(oldPath, newPath, newName)
+                        }) { result.success(it) }
+                    }
+                }
+
+                "syncMove" -> {
+                    val fromPath = call.argument<String>("fromPath")
+                    val toDirPath = call.argument<String>("toDirPath")
+                    val newPath = call.argument<String>("newPath")
+                    if (fromPath == null || toDirPath == null || newPath == null) {
+                        result.success(false)
+                    } else {
+                        safSyncManager.runAsync({
+                            safSyncManager.syncMove(fromPath, toDirPath, newPath)
+                        }) { result.success(it) }
+                    }
+                }
+
+                "syncDelete" -> {
+                    val path = call.argument<String>("path")
+                    if (path == null) {
+                        result.success(false)
+                    } else {
+                        safSyncManager.runAsync({ safSyncManager.syncDelete(path) }) {
+                            result.success(it)
+                        }
+                    }
+                }
+
+                "isLinkedFolder" -> {
+                    val path = call.argument<String>("path")
+                    result.success(path != null && safSyncManager.isLinkedFolder(path))
                 }
 
                 else -> result.notImplemented()
@@ -490,14 +563,24 @@ class MainActivity : FlutterActivity() {
                     return
                 }
 
-                // Held for the duration of the copy so the grant survives the process
-                // being killed mid-import. Best effort: some providers refuse.
+                // Held for the duration of the copy and for syncing subsequent edits back
+                // to the external folder. Best effort: some providers refuse write or persistable grants.
+                var hasWriteGrant = false
                 try {
                     contentResolver.takePersistableUriPermission(
                         uri,
-                        Intent.FLAG_GRANT_READ_URI_PERMISSION
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                            Intent.FLAG_GRANT_WRITE_URI_PERMISSION
                     )
+                    hasWriteGrant = true
                 } catch (_: Exception) {
+                    try {
+                        contentResolver.takePersistableUriPermission(
+                            uri,
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION
+                        )
+                    } catch (_: Exception) {
+                    }
                 }
 
                 val label = safeEntryName(queryTreeDisplayName(uri) ?: "") ?: "project"
@@ -521,13 +604,17 @@ class MainActivity : FlutterActivity() {
                                 )
                             }
                         }
+                        if (hasWriteGrant) {
+                            safSyncManager.linkFolder(dest.absolutePath, uri)
+                        }
                         runOnUiThread {
                             result.success(
                                 mapOf(
                                     "path" to dest.absolutePath,
                                     "files" to stats.first,
                                     "bytes" to stats.second,
-                                    "truncated" to stats.third
+                                    "truncated" to stats.third,
+                                    "linked" to hasWriteGrant
                                 )
                             )
                         }

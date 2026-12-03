@@ -1,6 +1,9 @@
+import 'dart:io';
+
 import 'package:kriya_code/core/archive_extractor.dart';
 import 'package:kriya_code/core/constants.dart';
 import 'package:kriya_code/workspace/device_import_service.dart';
+import 'package:kriya_code/workspace/fs_service.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -177,6 +180,80 @@ void main() {
         expect(ArchiveExtractor.isArchiveName(name), isFalse,
             reason: '$name is not an archive');
       }
+    });
+  });
+
+  group('SAF folder sync', () {
+    test('pickFolder parses linked flag', () async {
+      mockSaf((call) async => <String, Object?>{
+            'path': '/workspace/Python course',
+            'files': 5,
+            'bytes': 1024,
+            'truncated': false,
+            'linked': true,
+          });
+
+      final result = await DeviceImportService.instance.pickFolder();
+      expect(result?.linked, isTrue);
+    });
+
+    test('FsService mutations forward SAF sync calls', () async {
+      final calls = <MethodCall>[];
+      mockSaf((call) async {
+        calls.add(call);
+        return true;
+      });
+
+      final root = Directory.systemTemp.createTempSync('kriya_saf_sync_');
+      addTearDown(() {
+        if (root.existsSync()) root.deleteSync(recursive: true);
+      });
+      final fs = FsService(root.path);
+
+      await fs.createDirectory('Python course/lessons');
+      await fs.createFile('Python course/lessons/day1.py');
+      await fs.writeFile('Python course/lessons/day1.py', 'print("hi")');
+      await fs.rename('Python course/lessons/day1.py', 'intro.py');
+      await fs.createDirectory('Python course/archive');
+      await fs.move('Python course/lessons/intro.py', 'Python course/archive');
+      await fs.delete('Python course/archive');
+
+      expect(
+        calls.map((c) => c.method).toList(),
+        [
+          'syncCreateDirectory',
+          'syncWriteFile',
+          'syncWriteFile',
+          'syncRename',
+          'syncCreateDirectory',
+          'syncMove',
+          'syncDelete',
+        ],
+      );
+      expect(
+        (calls[0].arguments as Map)['path'],
+        '${fs.rootPath}/Python course/lessons',
+      );
+      expect(
+        (calls[3].arguments as Map)['newName'],
+        'intro.py',
+      );
+    });
+
+    test('isLinkedFolder queries platform channel', () async {
+      mockSaf((call) async {
+        expect(call.method, 'isLinkedFolder');
+        return (call.arguments as Map)['path'] == '/workspace/Python course';
+      });
+
+      expect(
+        await DeviceImportService.instance.isLinkedFolder('/workspace/Python course'),
+        isTrue,
+      );
+      expect(
+        await DeviceImportService.instance.isLinkedFolder('/workspace/local-only'),
+        isFalse,
+      );
     });
   });
 }
