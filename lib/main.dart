@@ -59,6 +59,7 @@ import 'plugins/packages/extension_installer.dart';
 import 'plugins/packages/extension_loader.dart';
 import 'plugins/packages/extension_source.dart';
 import 'servers/server_monitor.dart';
+import 'settings/settings_page.dart';
 import 'settings/settings_store.dart';
 import 'workspace/explorer_prefs.dart';
 import 'workspace/fs_root.dart';
@@ -70,12 +71,10 @@ import 'ai/ai_service.dart';
 Future<void> main() async {
   runZonedGuarded(() async {
     WidgetsFlutterBinding.ensureInitialized();
-    // Release builds otherwise paint Flutter's anonymous grey box when a widget
-    // throws, which is indistinguishable from a hang. Show that it is an error
-    // and send the user to the crash log instead of leaving a dead screen.
-    if (kReleaseMode) {
-      ErrorWidget.builder = (_) => const _RenderFailureScreen();
-    }
+    ErrorWidget.builder = (details) {
+      CrashReporter.recordRenderError(details);
+      return _RenderFailureScreen(details: details);
+    };
 
     runApp(
       KriyaSplashScreen(
@@ -172,28 +171,77 @@ class _BootstrapFailureApp extends StatelessWidget {
 }
 
 class _RenderFailureScreen extends StatelessWidget {
-  const _RenderFailureScreen();
+  final FlutterErrorDetails? details;
+
+  const _RenderFailureScreen({this.details});
 
   @override
   Widget build(BuildContext context) {
-    return const Directionality(
+    final hasNavigator = Navigator.maybeOf(context) != null;
+    final summary = details?.exceptionAsString();
+    return Directionality(
       textDirection: TextDirection.ltr,
       child: ColoredBox(
-        color: Color(0xFF1A1C1E),
+        color: const Color(0xFF1A1C1E),
         child: Center(
-          child: Padding(
-            padding: EdgeInsets.all(24),
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(24),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Icon(Icons.error_outline, color: Color(0xFFE0E0E0), size: 40),
-                SizedBox(height: 12),
-                Text(
+                const Icon(Icons.error_outline, color: Color(0xFFE0E0E0), size: 40),
+                const SizedBox(height: 12),
+                const Text(
                   'This screen failed to draw.\n'
                   'Reopen Kriya. If it repeats, the details are in the crash log.',
                   textAlign: TextAlign.center,
                   style: TextStyle(color: Color(0xFFE0E0E0), fontSize: 14),
                 ),
+                if (summary != null && summary.isNotEmpty) ...[
+                  const SizedBox(height: 12),
+                  Text(
+                    summary,
+                    maxLines: 3,
+                    overflow: TextOverflow.ellipsis,
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      color: Color(0xFF9E9E9E),
+                      fontFamily: 'monospace',
+                      fontSize: 11,
+                    ),
+                  ),
+                ],
+                if (hasNavigator) ...[
+                  const SizedBox(height: 16),
+                  GestureDetector(
+                    onTap: () {
+                      showBugReportDialog(
+                        context,
+                        initialMessage: summary != null
+                            ? 'Render error: $summary'
+                            : 'Screen failed to draw',
+                      );
+                    },
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 16,
+                        vertical: 10,
+                      ),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF4FC3F7),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: const Text(
+                        'Report a Bug',
+                        style: TextStyle(
+                          color: Color(0xFF001E2B),
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
               ],
             ),
           ),

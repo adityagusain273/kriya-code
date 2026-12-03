@@ -540,7 +540,7 @@ class _SettingsPageState extends State<SettingsPage> {
             leading: const Icon(Icons.bug_report_outlined),
             title: const Text('Report a Bug'),
             subtitle: const Text('Send crash logs and device info'),
-            onTap: () => _showBugReportDialog(context),
+            onTap: () => showBugReportDialog(context),
           ),
           Builder(
             builder: (ctx) {
@@ -604,108 +604,6 @@ class _SettingsPageState extends State<SettingsPage> {
   void _setTheme(ThemeMode mode) {
     setState(() => _themeMode = mode);
     widget.store.themeMode = mode;
-  }
-
-  Future<void> _showBugReportDialog(BuildContext context) async {
-    final controller = TextEditingController();
-    final messenger = ScaffoldMessenger.of(context);
-    final List<String> attachedScreenshots = [];
-
-    try {
-      final confirmed = await showDialog<bool>(
-        context: context,
-        builder: (ctx) => StatefulBuilder(
-          builder: (context, setState) {
-            return AlertDialog(
-              title: const Text('Report a Bug / Feedback'),
-              content: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Text(
-                      'Describe what went wrong or send us feedback. Crash logs and device info will be attached automatically.',
-                      style: TextStyle(fontSize: 13),
-                    ),
-                    const SizedBox(height: 12),
-                    TextField(
-                      controller: controller,
-                      maxLines: 4,
-                      decoration: const InputDecoration(
-                        hintText: 'What happened?',
-                        border: OutlineInputBorder(),
-                      ),
-                    ),
-                    const SizedBox(height: 16),
-                    const Text('Attachments', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
-                    const SizedBox(height: 8),
-                    if (attachedScreenshots.isNotEmpty)
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 8,
-                        children: attachedScreenshots.map((file) {
-                          return Chip(
-                            label: Text(file, style: const TextStyle(fontSize: 12)),
-                          onDeleted: () {
-                            setState(() => attachedScreenshots.remove(file));
-                          },
-                          deleteIcon: const Icon(Icons.close, size: 16),
-                        );
-                      }).toList(),
-                    ),
-                  if (attachedScreenshots.isNotEmpty) const SizedBox(height: 8),
-                  OutlinedButton.icon(
-                    onPressed: () async {
-                      final picker = ImagePicker();
-                      final XFile? image = await picker.pickImage(source: ImageSource.gallery);
-                      if (image != null) {
-                        setState(() {
-                          attachedScreenshots.add(image.name);
-                        });
-                      }
-                    },
-                    icon: const Icon(Icons.add_photo_alternate, size: 16),
-                    label: const Text('Attach Screenshot'),
-                  ),
-                ],
-              ),
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(ctx, false),
-                child: const Text('Cancel'),
-              ),
-              FilledButton.icon(
-                onPressed: () => Navigator.pop(ctx, true),
-                icon: const Icon(Icons.send, size: 16),
-                label: const Text('Submit'),
-              ),
-            ],
-          );
-        }
-      ),
-    );
-
-      if (confirmed == true && mounted) {
-        await CrashReporter.submitBugReport(
-          userMessage: controller.text,
-          screenshotNames: attachedScreenshots,
-        );
-        if (!mounted) return;
-        messenger.showSnackBar(
-          SnackBar(
-            content: Text(
-              attachedScreenshots.isEmpty
-                  ? 'Opening your email app…'
-                  : 'Opening your email app — attach the screenshots you picked.',
-            ),
-            duration: const Duration(seconds: 3),
-          ),
-        );
-      }
-    } finally {
-      controller.dispose();
-    }
   }
 
   Widget _termuxCodeBox(String command) => Container(
@@ -988,6 +886,144 @@ class _SettingsPageState extends State<SettingsPage> {
           ),
         ),
       ),
+    );
+  }
+}
+
+Future<void> showBugReportDialog(
+  BuildContext context, {
+  String? initialMessage,
+  List<String> initialScreenshots = const [],
+}) async {
+  final messenger = ScaffoldMessenger.maybeOf(context);
+  final result = await showDialog<({String message, List<String> screenshots})>(
+    context: context,
+    builder: (ctx) => _BugReportDialog(
+      initialMessage: initialMessage,
+      initialScreenshots: initialScreenshots,
+    ),
+  );
+  if (result == null) return;
+  await CrashReporter.submitBugReport(
+    userMessage: result.message,
+    screenshotNames: result.screenshots,
+  );
+  if (messenger != null && messenger.mounted) {
+    messenger.showSnackBar(
+      SnackBar(
+        content: Text(
+          result.screenshots.isEmpty
+              ? 'Opening your email app…'
+              : 'Opening your email app — attach the screenshots you picked.',
+        ),
+        duration: const Duration(seconds: 3),
+      ),
+    );
+  }
+}
+
+class _BugReportDialog extends StatefulWidget {
+  final String? initialMessage;
+  final List<String> initialScreenshots;
+
+  const _BugReportDialog({
+    this.initialMessage,
+    this.initialScreenshots = const [],
+  });
+
+  @override
+  State<_BugReportDialog> createState() => _BugReportDialogState();
+}
+
+class _BugReportDialogState extends State<_BugReportDialog> {
+  late final TextEditingController _controller =
+      TextEditingController(text: widget.initialMessage ?? '');
+  late final List<String> _attachedScreenshots =
+      List<String>.from(widget.initialScreenshots);
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Report a Bug / Feedback'),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Describe what went wrong or send us feedback. Crash logs and device info will be attached automatically.',
+              style: TextStyle(fontSize: 13),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _controller,
+              maxLines: 4,
+              decoration: const InputDecoration(
+                hintText: 'What happened?',
+                border: OutlineInputBorder(),
+              ),
+            ),
+            const SizedBox(height: 16),
+            const Text(
+              'Attachments',
+              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+            ),
+            const SizedBox(height: 8),
+            if (_attachedScreenshots.isNotEmpty) ...[
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: _attachedScreenshots.map((file) {
+                  return Chip(
+                    label: Text(file, style: const TextStyle(fontSize: 12)),
+                    onDeleted: () {
+                      setState(() => _attachedScreenshots.remove(file));
+                    },
+                    deleteIcon: const Icon(Icons.close, size: 16),
+                  );
+                }).toList(),
+              ),
+              const SizedBox(height: 8),
+            ],
+            OutlinedButton.icon(
+              onPressed: () async {
+                final picker = ImagePicker();
+                final XFile? image =
+                    await picker.pickImage(source: ImageSource.gallery);
+                if (!mounted || image == null) return;
+                setState(() {
+                  _attachedScreenshots.add(image.name);
+                });
+              },
+              icon: const Icon(Icons.add_photo_alternate, size: 16),
+              label: const Text('Attach Screenshot'),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancel'),
+        ),
+        FilledButton.icon(
+          onPressed: () => Navigator.pop(
+            context,
+            (
+              message: _controller.text,
+              screenshots: List<String>.unmodifiable(_attachedScreenshots),
+            ),
+          ),
+          icon: const Icon(Icons.send, size: 16),
+          label: const Text('Submit'),
+        ),
+      ],
     );
   }
 }

@@ -1,16 +1,39 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:ui' as ui;
 
 import 'package:device_info_plus/device_info_plus.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter/widgets.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:url_launcher/url_launcher.dart';
+
+class CrashEvent {
+  final String type;
+  final String summary;
+  final String details;
+  final DateTime timestamp;
+
+  const CrashEvent({
+    required this.type,
+    required this.summary,
+    required this.details,
+    required this.timestamp,
+  });
+}
 
 class CrashReporter {
   static File? _logFile;
   static const _maxLogBytes = 100 * 1024;
   static bool _enabled = true;
+  static final StreamController<CrashEvent> _errorController =
+      StreamController<CrashEvent>.broadcast();
+  static CrashEvent? _lastError;
+
+  static Stream<CrashEvent> get onError => _errorController.stream;
+  static CrashEvent? get lastError => _lastError;
 
   static final _sensitivePatterns = [
     // Fine-grained personal access tokens.
@@ -46,12 +69,14 @@ class CrashReporter {
     FlutterError.onError = (details) {
       final msg = _redact('${details.exceptionAsString()}\n${details.stack}');
       _log('FLUTTER ERROR', msg);
+      _emit('FLUTTER ERROR', msg);
       if (kDebugMode) FlutterError.presentError(details);
     };
 
     PlatformDispatcher.instance.onError = (error, stack) {
       final msg = _redact('$error\n$stack');
       _log('PLATFORM ERROR', msg);
+      _emit('PLATFORM ERROR', msg);
       return true;
     };
   }
@@ -63,6 +88,74 @@ class CrashReporter {
   static void recordZoneError(Object error, StackTrace stack) {
     final msg = _redact('$error\n$stack');
     _log('ZONE ERROR', msg);
+    _emit('ZONE ERROR', msg);
+  }
+
+  static void recordRenderError(FlutterErrorDetails details) {
+    final msg = _redact('${details.exceptionAsString()}\n${details.stack}');
+    final summary = _summarize(msg);
+    final prev = _lastError;
+    if (prev != null &&
+        prev.summary == summary &&
+        DateTime.now().difference(prev.timestamp) < const Duration(milliseconds: 500)) {
+      return;
+    }
+    _log('RENDER ERROR', msg);
+    _emit('RENDER ERROR', msg);
+  }
+
+  static String _summarize(String message) {
+    for (final line in message.split('\n')) {
+      final trimmed = line.trim();
+      if (trimmed.isNotEmpty) {
+        return trimmed.length > 200 ? '${trimmed.substring(0, 197)}...' : trimmed;
+      }
+    }
+    return 'Unexpected error';
+  }
+
+  static void _emit(String type, String redactedMessage) {
+    final event = CrashEvent(
+      type: type,
+      summary: _summarize(redactedMessage),
+      details: redactedMessage,
+      timestamp: DateTime.now(),
+    );
+    _lastError = event;
+    if (!_errorController.isClosed) {
+      _errorController.add(event);
+    }
+  }
+
+  static Future<String?> captureScreenshot(
+    GlobalKey boundaryKey, {
+    Directory? outputDir,
+  }) async {
+    try {
+      final boundary =
+          boundaryKey.currentContext?.findRenderObject() as RenderRepaintBoundary?;
+      if (boundary == null) return null;
+      final image = await boundary.toImage(pixelRatio: 2.0);
+      final byteData = await image.toByteData(format: ui.ImageByteFormat.png);
+      image.dispose();
+      if (byteData == null) return null;
+      final dir = outputDir ?? await _safeTempDir();
+      final file = File(
+        '${dir.path}/kriya_crash_${DateTime.now().millisecondsSinceEpoch}.png',
+      );
+      await file.writeAsBytes(byteData.buffer.asUint8List());
+      return file.path;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<Directory> _safeTempDir() async {
+    try {
+      return await getTemporaryDirectory();
+    } catch (_) {
+      return Directory.systemTemp;
+    }
   }
 
   static Future<void> setUserId(String id) async {}
