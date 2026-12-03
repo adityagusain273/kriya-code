@@ -4,7 +4,7 @@
 Kriya: Mobile Code Editor & IDE
 
 ## Short Description (80 chars max)
-Full-featured mobile code editor with syntax highlighting, terminal, and code execution.
+Mobile code editor & IDE with terminal, syntax highlighting & local execution.
 
 ## Full Description
 
