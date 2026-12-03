@@ -93,6 +93,44 @@ class AdMobAdService implements AdService {
   @override
   bool get isAdReady => _preloadedAd != null;
 
+  Future<void> _requestConsentIfNeeded() async {
+    try {
+      final updateCompleter = Completer<bool>();
+      ConsentInformation.instance.requestConsentInfoUpdate(
+        ConsentRequestParameters(),
+        () {
+          if (!updateCompleter.isCompleted) updateCompleter.complete(true);
+        },
+        (FormError error) {
+          debugPrint('UMP consent info update failed: ${error.message}');
+          if (!updateCompleter.isCompleted) updateCompleter.complete(false);
+        },
+      );
+
+      final updated = await updateCompleter.future.timeout(
+        const Duration(seconds: 5),
+        onTimeout: () {
+          debugPrint('UMP consent info update timed out');
+          return false;
+        },
+      );
+      if (!updated) return;
+
+      await ConsentForm.loadAndShowConsentFormIfRequired((formError) {
+        if (formError != null) {
+          debugPrint('UMP consent form error: ${formError.message}');
+        }
+      }).timeout(
+        const Duration(seconds: 30),
+        onTimeout: () {
+          debugPrint('UMP consent form timed out');
+        },
+      );
+    } catch (e) {
+      debugPrint('UMP consent check failed: $e');
+    }
+  }
+
   @override
   Future<void> initialize() async {
     if (_initialized) return;
@@ -101,6 +139,7 @@ class AdMobAdService implements AdService {
       return;
     }
     try {
+      await _requestConsentIfNeeded();
       await MobileAds.instance.initialize();
       _initialized = true;
     } catch (e) {
