@@ -195,6 +195,18 @@ class _AiAssistSheetState extends State<AiAssistSheet> {
         _verifiedModel = model;
       });
 
+      if (provider != AiProvider.unknown) {
+        unawaited(
+          ai.syncModelsForProvider(provider).then((_) {
+            if (!mounted) return;
+            final updated = ai.getModelForProvider(provider);
+            if (updated.isNotEmpty && updated != _verifiedModel) {
+              setState(() => _verifiedModel = updated);
+            }
+          }),
+        );
+      }
+
       if (key != null &&
           widget.defaultPrompt != null &&
           widget.defaultPrompt!.isNotEmpty) {

@@ -83,26 +83,20 @@ class _AiProviderConfigSheetState extends State<AiProviderConfigSheet> {
       _loading = false;
     });
 
-    if (initialSelected == AiProvider.gemini && configured.contains(AiProvider.gemini)) {
-      _refreshGeminiModels();
-    }
+    _syncModels(initialSelected);
   }
 
-  Future<void> _refreshGeminiModels() async {
-    if (!sl.isRegistered<AiService>() || _loadingModels) return;
+  Future<void> _syncModels(AiProvider provider, {bool force = false}) async {
+    if (!sl.isRegistered<AiService>()) return;
+    if (_loadingModels && !force) return;
     final ai = sl<AiService>();
-    final key = await ai.getApiKeyForProvider(AiProvider.gemini);
-    if (key == null || key.isEmpty) return;
 
     if (mounted) setState(() => _loadingModels = true);
     try {
-      final fetched = await ai.fetchSupportedGeminiModels(key);
-      final filtered = fetched
-          .where((m) => !m.contains('tts') && !m.contains('image'))
-          .toList();
-      if (mounted && filtered.isNotEmpty) {
+      final synced = await ai.syncModelsForProvider(provider, force: force);
+      if (mounted && synced.isNotEmpty) {
         setState(() {
-          _providerModels[AiProvider.gemini] = filtered;
+          _providerModels[provider] = synced;
         });
       }
     } catch (_) {
@@ -113,13 +107,13 @@ class _AiProviderConfigSheetState extends State<AiProviderConfigSheet> {
 
   List<String> _modelsFor(AiProvider provider) {
     final dynamicList = _providerModels[provider];
-    final defaults = AiService.modelsForProvider(provider);
-    final merged = <String>{
-      if (sl.isRegistered<AiService>()) sl<AiService>().getModelForProvider(provider),
-      ...?dynamicList,
-      ...defaults,
-    }.where((m) => m.isNotEmpty).toList();
-    return merged;
+    if (dynamicList != null && dynamicList.isNotEmpty) {
+      return dynamicList;
+    }
+    if (sl.isRegistered<AiService>()) {
+      return sl<AiService>().getModelsForProvider(provider);
+    }
+    return AiService.modelsForProvider(provider);
   }
 
   Future<void> _selectProvider(AiProvider provider) async {
@@ -137,10 +131,8 @@ class _AiProviderConfigSheetState extends State<AiProviderConfigSheet> {
       if (mounted) {
         setState(() => _activeProvider = provider);
       }
-      if (provider == AiProvider.gemini) {
-        _refreshGeminiModels();
-      }
     }
+    _syncModels(provider);
   }
 
   Future<void> _selectModel(String model) async {
@@ -189,9 +181,7 @@ class _AiProviderConfigSheetState extends State<AiProviderConfigSheet> {
         _error = null;
       });
 
-      if (targetProvider == AiProvider.gemini) {
-        _refreshGeminiModels();
-      }
+      _syncModels(targetProvider, force: true);
     } catch (e) {
       if (mounted) {
         setState(() {
@@ -362,7 +352,9 @@ class _AiProviderConfigSheetState extends State<AiProviderConfigSheet> {
                             ),
                           ),
                           const Spacer(),
-                          if (_selectedProvider == AiProvider.gemini && hasKey)
+                          if (hasKey ||
+                              _selectedProvider == AiProvider.openRouter ||
+                              _selectedProvider == AiProvider.github)
                             _loadingModels
                                 ? const SizedBox(
                                     width: 14,
@@ -373,7 +365,7 @@ class _AiProviderConfigSheetState extends State<AiProviderConfigSheet> {
                                     ),
                                   )
                                 : InkWell(
-                                    onTap: _refreshGeminiModels,
+                                    onTap: () => _syncModels(_selectedProvider, force: true),
                                     child: const Row(
                                       mainAxisSize: MainAxisSize.min,
                                       children: [

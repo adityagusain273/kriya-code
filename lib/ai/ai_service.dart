@@ -11,8 +11,8 @@ enum AiProvider {
   groq('Groq', 'https://console.groq.com/keys', 'Fast & Free (Llama 3.3 70B)'),
   openRouter('OpenRouter', 'https://openrouter.ai/keys', 'Multi-model hub'),
   github('GitHub Models', 'https://github.com/settings/tokens', 'Free for GitHub users'),
-  openAi('OpenAI', 'https://platform.openai.com/api-keys', 'GPT-4o Mini'),
-  anthropic('Anthropic Claude', 'https://console.anthropic.com/', 'Claude 3.5 Haiku'),
+  openAi('OpenAI', 'https://platform.openai.com/api-keys', 'GPT-6.2 Sol / Luna'),
+  anthropic('Anthropic Claude', 'https://console.anthropic.com/', 'Claude Haiku 5.5'),
   unknown('Custom / Unknown', '', '');
 
   final String displayName;
@@ -49,12 +49,15 @@ class AiService {
   static const _secureKeyPrefix = 'ai_api_key_';
   static const _activeProviderKey = 'ai_active_provider';
   static const _modelPrefPrefix = 'ai_model_';
+  static const _syncedModelsPrefix = 'ai_synced_models_';
+  static const _syncedModelsTimestampPrefix = 'ai_synced_models_ts_';
   static const _dailyCountKey = 'ai_daily_usage_count';
   static const _dailyDateKey = 'ai_daily_usage_date';
   static const _dailyBonusKey = 'ai_daily_bonus_count';
   static const _dailyBonusDateKey = 'ai_daily_bonus_date';
 
   static const int freeDailyQuota = 3;
+  static const Duration modelSyncTtl = Duration(hours: 24);
 
   static const List<AiProvider> supportedProviders = [
     AiProvider.gemini,
@@ -67,42 +70,42 @@ class AiService {
 
   static const Map<AiProvider, List<String>> defaultModelsByProvider = {
     AiProvider.gemini: [
-      'gemini-2.5-flash',
-      'gemini-2.5-flash-lite',
-      'gemini-2.0-flash',
-      'gemini-2.0-flash-lite',
-      'gemini-1.5-pro',
+      'gemini-3.5-flash-lite',
+      'gemini-3.8-flash',
+      'gemini-4-hydrogen',
+      'gemini-4-argon',
+      'gemini-4-neon',
     ],
     AiProvider.groq: [
       'llama-3.3-70b-versatile',
       'llama-3.1-8b-instant',
-      'mixtral-8x7b-32768',
-      'gemma2-9b-it',
+      'openai/gpt-oss-120b',
+      'openai/gpt-oss-20b',
     ],
     AiProvider.openRouter: [
-      'google/gemini-2.0-flash-exp:free',
-      'meta-llama/llama-3.3-70b-instruct:free',
-      'deepseek/deepseek-chat-v3-0324:free',
-      'anthropic/claude-3.5-sonnet',
-      'openai/gpt-4o-mini',
+      'openrouter/free',
+      'google/gemma-4-31b-it:free',
+      'nvidia/nemotron-3-ultra-550b-a55b:free',
+      'anthropic/claude-sonnet-5-5',
+      'openai/gpt-6.2-sol',
     ],
     AiProvider.github: [
-      'gpt-4o-mini',
-      'gpt-4o',
-      'Meta-Llama-3.1-70B-Instruct',
-      'Phi-3.5-mini-instruct',
+      'gpt-6.2-sol',
+      'gpt-6-luna',
+      'Meta-Llama-3.3-70B-Instruct',
+      'Phi-4',
     ],
     AiProvider.openAi: [
-      'gpt-4o-mini',
-      'gpt-4o',
-      'gpt-4.1-mini',
-      'o3-mini',
+      'gpt-6-luna',
+      'gpt-6.1-terra',
+      'gpt-6.2-sol',
+      'gpt-6.2-astra',
     ],
     AiProvider.anthropic: [
-      'claude-3-5-haiku-20241022',
-      'claude-3-7-sonnet-20250219',
-      'claude-sonnet-4-20250514',
-      'claude-3-5-sonnet-20241022',
+      'claude-haiku-5-5',
+      'claude-sonnet-5-5',
+      'claude-opus-5-5',
+      'claude-fable-5-2',
     ],
   };
 
@@ -369,6 +372,176 @@ class AiService {
     }
   }
 
+  List<String> getModelsForProvider(AiProvider provider) {
+    final raw = _prefs.getString('$_syncedModelsPrefix${provider.name}');
+    if (raw != null && raw.isNotEmpty) {
+      try {
+        final decoded = (jsonDecode(raw) as List).whereType<String>().where((m) => m.isNotEmpty).toList();
+        if (decoded.isNotEmpty) return decoded;
+      } catch (_) {}
+    }
+    return modelsForProvider(provider);
+  }
+
+  Future<List<String>> syncModelsForProvider(
+    AiProvider provider, {
+    bool force = false,
+  }) async {
+    if (provider == AiProvider.unknown) return const [];
+
+    if (!force) {
+      final raw = _prefs.getString('$_syncedModelsPrefix${provider.name}');
+      final ts = _prefs.getInt('$_syncedModelsTimestampPrefix${provider.name}');
+      if (raw != null && raw.isNotEmpty && ts != null) {
+        final age = DateTime.now().difference(DateTime.fromMillisecondsSinceEpoch(ts));
+        if (age >= Duration.zero && age < modelSyncTtl) {
+          return getModelsForProvider(provider);
+        }
+      }
+    }
+
+    final apiKey = await getApiKeyForProvider(provider);
+    final requiresKey = provider != AiProvider.openRouter && provider != AiProvider.github;
+    if (requiresKey && (apiKey == null || apiKey.trim().isEmpty)) {
+      return getModelsForProvider(provider);
+    }
+
+    try {
+      final fetched = await _fetchLiveModelsForProvider(provider, apiKey);
+      final deduped = fetched.where((m) => m.isNotEmpty).toSet().toList();
+      if (deduped.isEmpty) {
+        return getModelsForProvider(provider);
+      }
+
+      await _prefs.setString('$_syncedModelsPrefix${provider.name}', jsonEncode(deduped));
+      await _prefs.setInt(
+        '$_syncedModelsTimestampPrefix${provider.name}',
+        DateTime.now().millisecondsSinceEpoch,
+      );
+
+      final currentModel = getModelForProvider(provider);
+      if (currentModel.isEmpty || !deduped.contains(currentModel)) {
+        await setModelForProvider(provider, deduped.first);
+      }
+
+      return deduped;
+    } catch (_) {
+      return getModelsForProvider(provider);
+    }
+  }
+
+  Future<List<String>> _fetchLiveModelsForProvider(
+    AiProvider provider,
+    String? apiKey,
+  ) async {
+    final cleanKey = apiKey?.trim() ?? '';
+    switch (provider) {
+      case AiProvider.gemini:
+        return (await fetchSupportedGeminiModels(cleanKey))
+            .where((m) => !m.contains('tts') && !m.contains('image'))
+            .toList();
+      case AiProvider.groq:
+        final ids = await _fetchOpenAiStyleModels(
+          'https://api.groq.com/openai/v1/models',
+          headers: {'Authorization': 'Bearer $cleanKey'},
+        );
+        return ids.where((id) => !id.contains('whisper') && !id.contains('tts')).toList();
+      case AiProvider.openRouter:
+        return _fetchOpenAiStyleModels(
+          'https://openrouter.ai/api/v1/models',
+          headers: cleanKey.isNotEmpty ? {'Authorization': 'Bearer $cleanKey'} : const {},
+        );
+      case AiProvider.github:
+        return _fetchGitHubCatalogModels(cleanKey);
+      case AiProvider.openAi:
+        final ids = await _fetchOpenAiStyleModels(
+          'https://api.openai.com/v1/models',
+          headers: {'Authorization': 'Bearer $cleanKey'},
+        );
+        return ids.where(_isOpenAiChatOrReasoningModel).toList();
+      case AiProvider.anthropic:
+        return _fetchOpenAiStyleModels(
+          'https://api.anthropic.com/v1/models',
+          headers: {
+            'x-api-key': cleanKey,
+            'anthropic-version': '2023-06-01',
+          },
+        );
+      case AiProvider.unknown:
+        return const [];
+    }
+  }
+
+  Future<List<String>> _fetchOpenAiStyleModels(
+    String url, {
+    Map<String, String> headers = const {},
+  }) async {
+    final res = await _client
+        .get(Uri.parse(url), headers: headers)
+        .timeout(const Duration(seconds: 8));
+    if (res.statusCode != 200) {
+      throw AiException('Failed to fetch models (${res.statusCode})', res.statusCode);
+    }
+    final decoded = jsonDecode(res.body);
+    final List items;
+    if (decoded is Map<String, dynamic>) {
+      items = (decoded['data'] as List?) ?? (decoded['models'] as List?) ?? const [];
+    } else if (decoded is List) {
+      items = decoded;
+    } else {
+      items = const [];
+    }
+    return _extractModelIds(items);
+  }
+
+  Future<List<String>> _fetchGitHubCatalogModels(String cleanKey) async {
+    final headers = <String, String>{
+      'Accept': 'application/vnd.github+json',
+      if (cleanKey.isNotEmpty) 'Authorization': 'Bearer $cleanKey',
+    };
+    return _fetchOpenAiStyleModels(
+      'https://models.github.ai/catalog/models',
+      headers: headers,
+    );
+  }
+
+  List<String> _extractModelIds(List items) {
+    final result = <String>[];
+    for (final item in items) {
+      if (item is Map) {
+        final id = (item['id'] as String?) ?? (item['name'] as String?) ?? '';
+        if (id.isNotEmpty) result.add(id);
+      } else if (item is String && item.isNotEmpty) {
+        result.add(item);
+      }
+    }
+    return result;
+  }
+
+  bool _isOpenAiChatOrReasoningModel(String id) {
+    final lower = id.toLowerCase();
+    final isChatPrefix = lower.startsWith('gpt-') ||
+        lower.startsWith('o1') ||
+        lower.startsWith('o3') ||
+        lower.startsWith('o4') ||
+        lower.startsWith('chatgpt-');
+    if (!isChatPrefix) return false;
+    const excluded = [
+      'embedding',
+      'tts',
+      'whisper',
+      'dall-e',
+      'moderation',
+      'audio',
+      'realtime',
+      'image',
+    ];
+    for (final term in excluded) {
+      if (lower.contains(term)) return false;
+    }
+    return true;
+  }
+
   Future<String?> getApiKey() async {
     final active = await getActiveProvider();
     if (active != AiProvider.unknown) {
@@ -522,7 +695,7 @@ class AiService {
       case AiProvider.openRouter:
         return _callOpenAiCompatible(
           url: 'https://openrouter.ai/api/v1/chat/completions',
-          model: selectedModel.isNotEmpty ? selectedModel : 'google/gemini-2.0-flash-exp:free',
+          model: selectedModel.isNotEmpty ? selectedModel : 'openrouter/free',
           apiKey: apiKey,
           messages: messages,
           systemPrompt: systemPrompt,
@@ -530,7 +703,7 @@ class AiService {
       case AiProvider.github:
         return _callOpenAiCompatible(
           url: 'https://models.inference.ai.azure.com/chat/completions',
-          model: selectedModel.isNotEmpty ? selectedModel : 'gpt-4o-mini',
+          model: selectedModel.isNotEmpty ? selectedModel : 'gpt-6-luna',
           apiKey: apiKey,
           messages: messages,
           systemPrompt: systemPrompt,
@@ -538,7 +711,7 @@ class AiService {
       case AiProvider.openAi:
         return _callOpenAiCompatible(
           url: 'https://api.openai.com/v1/chat/completions',
-          model: selectedModel.isNotEmpty ? selectedModel : 'gpt-4o-mini',
+          model: selectedModel.isNotEmpty ? selectedModel : 'gpt-6-luna',
           apiKey: apiKey,
           messages: messages,
           systemPrompt: systemPrompt,
@@ -558,7 +731,7 @@ class AiService {
           apiKey,
           messages,
           systemPrompt,
-          model: selectedModel.isNotEmpty ? selectedModel : 'claude-3-5-haiku-20241022',
+          model: selectedModel.isNotEmpty ? selectedModel : 'claude-haiku-5-5',
         );
     }
   }
@@ -852,7 +1025,7 @@ class AiService {
     String apiKey,
     List<Map<String, String>> messages,
     String? systemPrompt, {
-    String model = 'claude-3-5-haiku-20241022',
+    String model = 'claude-haiku-5-5',
   }) async {
     final uri = Uri.parse('https://api.anthropic.com/v1/messages');
     final formattedMessages = <Map<String, String>>[
