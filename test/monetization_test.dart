@@ -156,6 +156,12 @@ void main() {
       expect(adService.rewardedAdUnitId, 'ca-app-pub-custom/123456');
       expect(adService.bannerAdUnitId, 'ca-app-pub-custom/789012');
     });
+
+    test('initialize completes cleanly without crashing or hanging', () async {
+      final adService = AdMobAdService();
+      await adService.initialize();
+      await adService.initialize();
+    });
   });
 
   group('ProPaywallSheet', () {
