@@ -379,37 +379,6 @@ class _SettingsPageState extends State<SettingsPage> {
               )).toList(),
             ),
           ),
-
-          _sectionHeader('Privacy'),
-          SwitchListTile(
-            title: const Text('Write crash log'),
-            subtitle: const Text(
-                'Keeps errors in a private file on this device. Nothing is uploaded; '
-                'you choose what to send when you report a bug.'),
-            value: widget.store.crashReportingEnabled,
-            onChanged: (v) {
-              setState(() => widget.store.crashReportingEnabled = v);
-              CrashReporter.setCollectionEnabled(v);
-            },
-          ),
-          ListTile(
-            leading: const Icon(Icons.privacy_tip_outlined),
-            title: const Text('Privacy Policy'),
-            subtitle: const Text('How Kriya handles data, ads, and GitHub'),
-            trailing: const Icon(Icons.open_in_new, size: 18),
-            onTap: () => _openLegalUrl(
-              'https://adityagusain273.github.io/kriya-code/privacy_policy.html',
-            ),
-          ),
-          ListTile(
-            leading: const Icon(Icons.description_outlined),
-            title: const Text('Terms of Service & Refund Policy'),
-            subtitle: const Text('Usage terms, AI providers, and 7-day Pro refund'),
-            trailing: const Icon(Icons.open_in_new, size: 18),
-            onTap: () => _openLegalUrl(
-              'https://adityagusain273.github.io/kriya-code/terms_of_service.html',
-            ),
-          ),
   ];
 
   Future<void> _openLegalUrl(String url) async {
@@ -614,6 +583,37 @@ class _SettingsPageState extends State<SettingsPage> {
             title: const Text('Support Developer'),
             subtitle: const Text('Optional tip via UPI — no features unlocked'),
             onTap: () => _showSupportDevDialog(context),
+          ),
+
+          _sectionHeader('Privacy'),
+          SwitchListTile(
+            title: const Text('Write crash log'),
+            subtitle: const Text(
+                'Keeps errors in a private file on this device. Nothing is uploaded; '
+                'you choose what to send when you report a bug.'),
+            value: widget.store.crashReportingEnabled,
+            onChanged: (v) {
+              setState(() => widget.store.crashReportingEnabled = v);
+              CrashReporter.setCollectionEnabled(v);
+            },
+          ),
+          ListTile(
+            leading: const Icon(Icons.privacy_tip_outlined),
+            title: const Text('Privacy Policy'),
+            subtitle: const Text('How Kriya handles data, ads, and GitHub'),
+            trailing: const Icon(Icons.open_in_new, size: 18),
+            onTap: () => _openLegalUrl(
+              'https://adityagusain273.github.io/kriya-code/privacy_policy.html',
+            ),
+          ),
+          ListTile(
+            leading: const Icon(Icons.description_outlined),
+            title: const Text('Terms of Service & Refund Policy'),
+            subtitle: const Text('Usage terms, AI providers, and 7-day Pro refund'),
+            trailing: const Icon(Icons.open_in_new, size: 18),
+            onTap: () => _openLegalUrl(
+              'https://adityagusain273.github.io/kriya-code/terms_of_service.html',
+            ),
           ),
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 24, 16, 16),
