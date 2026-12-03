@@ -173,11 +173,29 @@ class ProPaywallSheet extends StatefulWidget {
 
 class _ProPaywallSheetState extends State<ProPaywallSheet> {
   late final Future<String> _proTitleFuture;
+  Listenable? _entitlementListenable;
 
   @override
   void initState() {
     super.initState();
     _proTitleFuture = _getProActiveTitle();
+    if (sl.isRegistered<EntitlementService>()) {
+      final entitlements = sl<EntitlementService>();
+      if (entitlements is Listenable) {
+        _entitlementListenable = entitlements as Listenable;
+        _entitlementListenable!.addListener(_onEntitlementsChanged);
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _entitlementListenable?.removeListener(_onEntitlementsChanged);
+    super.dispose();
+  }
+
+  void _onEntitlementsChanged() {
+    if (mounted) setState(() {});
   }
 
   Future<void> _openPaymentModal(BuildContext context) async {
@@ -379,6 +397,7 @@ class _ProPaywallSheetState extends State<ProPaywallSheet> {
                 if (kDebugMode) ...[
                   const SizedBox(height: 10),
                   OutlinedButton.icon(
+                    key: const ValueKey('reset_free_tier_btn'),
                     icon: const Icon(Icons.refresh_rounded, size: 16),
                     label: const Text('Reset to Free Tier (For Testing)'),
                     style: OutlinedButton.styleFrom(
@@ -487,6 +506,7 @@ class _ProPaywallSheetState extends State<ProPaywallSheet> {
                 ),
                 const SizedBox(height: 10),
                 OutlinedButton.icon(
+                  key: const ValueKey('enter_license_btn'),
                   icon: const Icon(Icons.key_rounded, size: 18),
                   label: const Text('Enter License Key'),
                   style: OutlinedButton.styleFrom(

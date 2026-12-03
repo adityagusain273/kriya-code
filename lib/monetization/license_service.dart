@@ -109,6 +109,7 @@ class LicenseVerifier {
     String keyString, {
     String? currentDeviceId,
     int? minClockEpoch,
+    DateTime? now,
   }) {
     try {
       final payload = verifySignedPayload(keyString);
@@ -153,7 +154,8 @@ class LicenseVerifier {
       }
 
       if (expiryDate != null) {
-        final systemEpoch = DateTime.now().toUtc().millisecondsSinceEpoch ~/ 1000;
+        final systemEpoch =
+            (now ?? DateTime.now()).toUtc().millisecondsSinceEpoch ~/ 1000;
         final effectiveEpoch = minClockEpoch != null
             ? max(systemEpoch, minClockEpoch)
             : systemEpoch;
@@ -186,11 +188,13 @@ class LicenseVerifier {
     String keyString, {
     String? currentDeviceId,
     int? minClockEpoch,
+    DateTime? now,
   }) {
     return validate(
       keyString,
       currentDeviceId: currentDeviceId,
       minClockEpoch: minClockEpoch,
+      now: now,
     ).isValid;
   }
 }

@@ -97,6 +97,48 @@ void main() {
       expect(service2.isExtensionUnlocked('bcode.lang.kotlin'), isTrue);
       expect(service2.isExtensionUnlocked('bcode.lang.rust'), isFalse);
     });
+
+    test(
+        '6-month semester pass expires mid-session when effectiveNow passes expiryDate, keeping ad-unlocked items intact',
+        () async {
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      var fakeNow = DateTime.fromMillisecondsSinceEpoch(1893455990 * 1000, isUtc: true);
+      final service = LocalEntitlementService(
+        prefs,
+        verifier: _AlwaysValidTestVerifier(),
+        clock: () => fakeNow,
+      );
+
+      await service.unlockRuntime('cpython');
+      await service.unlockExtension('com.example.rust');
+
+      final payload = base64Url
+          .encode('pro:BCODE-DEV-LOCAL:1893456000'.codeUnits)
+          .replaceAll('=', '');
+      final semesterKey =
+          'KRIYA.$payload.${base64Url.encode(List.filled(256, 1)).replaceAll('=', '')}';
+
+      final result = await service.activateWithLicenseKey(semesterKey);
+      expect(result.isValid, isTrue);
+      expect(service.isPro, isTrue);
+      expect(service.isRuntimeUnlocked('clang'), isTrue);
+      expect(service.isExtensionUnlocked('bcode.lang.java'), isTrue);
+
+      var notified = 0;
+      service.addListener(() => notified++);
+
+      fakeNow = DateTime.fromMillisecondsSinceEpoch(1893456005 * 1000, isUtc: true);
+
+      expect(service.isPro, isFalse);
+      expect((await service.current()).proTier, isFalse);
+      expect(service.isRuntimeUnlocked('clang'), isFalse);
+      expect(service.isExtensionUnlocked('bcode.lang.java'), isFalse);
+      expect(service.isRuntimeUnlocked('cpython'), isTrue);
+      expect(service.isExtensionUnlocked('com.example.rust'), isTrue);
+      await Future<void>.delayed(Duration.zero);
+      expect(notified, greaterThan(0));
+    });
   });
 
   group('AdMobAdService', () {
@@ -519,6 +561,7 @@ class _AlwaysValidTestVerifier extends LicenseVerifier {
     String keyString, {
     String? currentDeviceId,
     int? minClockEpoch,
+    DateTime? now,
   }) {
     return LicenseValidationResult(
       isValid: true,

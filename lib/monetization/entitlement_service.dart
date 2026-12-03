@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -43,7 +44,7 @@ abstract class EntitlementService {
   Future<LicenseValidationResult> activateWithLicenseKey(String licenseKey);
 }
 
-class LocalEntitlementService implements EntitlementService {
+class LocalEntitlementService with ChangeNotifier implements EntitlementService {
   static const _unlockedRuntimesKey = 'bcode_unlocked_runtimes';
   static const _unlockedExtensionsKey = 'bcode_unlocked_extensions';
   static const _licenseKeyPref = 'bcode_license_key';
@@ -60,9 +61,14 @@ class LocalEntitlementService implements EntitlementService {
   final LicenseVerifier _verifier;
   final LicenseStatusService? _statusService;
   final bool enforceSecureUnlocks;
+  final DateTime Function() _clock;
+  final bool _enableExpiryTimer;
   final Set<String> _unlockedRuntimes;
   final Set<String> _unlockedExtensions;
   bool _isPro = false;
+  DateTime? _proExpiryDate;
+  Timer? _expiryTimer;
+  bool _disposed = false;
   int _lastSeenEpoch;
   Future<void>? _restore;
 
@@ -72,10 +78,15 @@ class LocalEntitlementService implements EntitlementService {
     LicenseVerifier? verifier,
     LicenseStatusService? statusService,
     bool? enforceSecureUnlocks,
+    DateTime Function()? clock,
+    bool? enableExpiryTimer,
   })  : _secureStorage = secureStorage ?? const FlutterSecureStorage(),
         _verifier = verifier ?? LicenseVerifier(),
         _statusService = statusService,
         enforceSecureUnlocks = enforceSecureUnlocks ??
+            !Platform.environment.containsKey('FLUTTER_TEST'),
+        _clock = clock ?? DateTime.now,
+        _enableExpiryTimer = enableExpiryTimer ??
             !Platform.environment.containsKey('FLUTTER_TEST'),
         _lastSeenEpoch = _prefs.getInt(_lastSeenEpochKey) ?? 0,
         _unlockedRuntimes = (enforceSecureUnlocks ??
@@ -89,11 +100,73 @@ class LocalEntitlementService implements EntitlementService {
                 .toSet();
 
   @override
-  bool get isPro => _isPro;
+  void dispose() {
+    _disposed = true;
+    _expiryTimer?.cancel();
+    _expiryTimer = null;
+    super.dispose();
+  }
+
+  void _scheduleExpiryTimer() {
+    _expiryTimer?.cancel();
+    _expiryTimer = null;
+    if (!_enableExpiryTimer || _disposed || !_isPro) return;
+    final expiry = _proExpiryDate;
+    if (expiry == null) return;
+
+    final now = effectiveNow;
+    if (now.isAfter(expiry)) {
+      _handleProExpired();
+      return;
+    }
+
+    final remaining = expiry.difference(now) + const Duration(seconds: 1);
+    const maxChunk = Duration(days: 7);
+    final delay = remaining > maxChunk ? maxChunk : remaining;
+    _expiryTimer = Timer(delay, () {
+      if (_disposed) return;
+      if (isPro) {
+        _scheduleExpiryTimer();
+      }
+    });
+  }
+
+  void _handleProExpired() {
+    if (!_isPro) return;
+    _isPro = false;
+    _proExpiryDate = null;
+    _expiryTimer?.cancel();
+    _expiryTimer = null;
+    scheduleMicrotask(() {
+      if (!_disposed) notifyListeners();
+    });
+  }
+
+  void _setProState(bool active, {DateTime? expiryDate, bool notify = true}) {
+    final nextExpiry = active ? expiryDate : null;
+    final changed = _isPro != active || _proExpiryDate != nextExpiry;
+    _isPro = active;
+    _proExpiryDate = nextExpiry;
+    _scheduleExpiryTimer();
+    if (notify && changed && !_disposed) {
+      notifyListeners();
+    }
+  }
+
+  @override
+  bool get isPro {
+    if (!_isPro) return false;
+    final expiry = _proExpiryDate;
+    if (expiry != null && effectiveNow.isAfter(expiry)) {
+      _handleProExpired();
+      return false;
+    }
+    return true;
+  }
 
   @override
   DateTime get effectiveNow {
-    final sysEpoch = DateTime.now().toUtc().millisecondsSinceEpoch ~/ 1000;
+    final sysEpoch = _clock().toUtc().millisecondsSinceEpoch ~/ 1000;
     if (sysEpoch > _lastSeenEpoch + 60) {
       unawaited(_ratchetClock(sysEpoch));
     }
@@ -102,7 +175,7 @@ class LocalEntitlementService implements EntitlementService {
   }
 
   Future<void> _ratchetClock(int candidateEpoch) async {
-    final sysEpoch = DateTime.now().toUtc().millisecondsSinceEpoch ~/ 1000;
+    final sysEpoch = _clock().toUtc().millisecondsSinceEpoch ~/ 1000;
     var secureEpoch = 0;
     if (enforceSecureUnlocks) {
       try {
@@ -224,7 +297,7 @@ class LocalEntitlementService implements EntitlementService {
 
   Future<void> _doRestore() async {
     await _prefs.remove(_legacyProTierKey);
-    final sysEpoch = DateTime.now().toUtc().millisecondsSinceEpoch ~/ 1000;
+    final sysEpoch = _clock().toUtc().millisecondsSinceEpoch ~/ 1000;
     await _ratchetClock(sysEpoch);
 
     final currentDevice = await DeviceIdProvider.getDeviceId();
@@ -254,15 +327,16 @@ class LocalEntitlementService implements EntitlementService {
       key,
       currentDeviceId: currentDevice,
       minClockEpoch: _lastSeenEpoch,
+      now: _clock(),
     );
-    _isPro = result.isValid;
+    _setProState(result.isValid, expiryDate: result.expiryDate, notify: false);
   }
 
   @override
   Future<Entitlements> current() async {
     await restore();
     return Entitlements(
-      proTier: _isPro,
+      proTier: isPro,
       unlockedRuntimes: Set.unmodifiable(_unlockedRuntimes),
       unlockedExtensions: Set.unmodifiable(_unlockedExtensions),
     );
@@ -270,7 +344,7 @@ class LocalEntitlementService implements EntitlementService {
 
   @override
   bool isRuntimeUnlocked(String runtimeId) {
-    if (_isPro) return true;
+    if (isPro) return true;
     if (runtimeId.isEmpty) return false;
     return _unlockedRuntimes.contains(runtimeId);
   }
@@ -292,7 +366,7 @@ class LocalEntitlementService implements EntitlementService {
 
   @override
   bool isExtensionUnlocked(String extensionId) {
-    if (_isPro) return true;
+    if (isPro) return true;
     if (extensionId.isEmpty) return false;
     return _unlockedExtensions.contains(extensionId);
   }
@@ -317,7 +391,7 @@ class LocalEntitlementService implements EntitlementService {
     // Granting Pro is only possible through [activateWithLicenseKey]; accepting
     // it from a caller would put the gate back in client-controlled hands.
     if (isPro) return;
-    _isPro = false;
+    _setProState(false, expiryDate: null, notify: true);
     await _prefs.remove(_licenseKeyPref);
     await _prefs.remove(_legacyProTierKey);
     try {
@@ -327,13 +401,14 @@ class LocalEntitlementService implements EntitlementService {
 
   @override
   Future<LicenseValidationResult> activateWithLicenseKey(String licenseKey) async {
-    final sysEpoch = DateTime.now().toUtc().millisecondsSinceEpoch ~/ 1000;
+    final sysEpoch = _clock().toUtc().millisecondsSinceEpoch ~/ 1000;
     await _ratchetClock(sysEpoch);
     final currentDevice = await DeviceIdProvider.getDeviceId();
     final result = _verifier.validate(
       licenseKey,
       currentDeviceId: currentDevice,
       minClockEpoch: _lastSeenEpoch,
+      now: _clock(),
     );
     if (!result.isValid) return result;
 
@@ -359,7 +434,7 @@ class LocalEntitlementService implements EntitlementService {
     }
 
     final clean = licenseKey.trim();
-    _isPro = true;
+    _setProState(true, expiryDate: result.expiryDate, notify: true);
     await _prefs.remove(_legacyProTierKey);
     try {
       await _secureStorage.write(key: _licenseKeyPref, value: clean);
