@@ -9,6 +9,7 @@ enum AdOutcome {
   earnedReward,
   failedGracefully,
   adBlocked,
+  offline,
   cancelled,
 }
 
@@ -47,6 +48,8 @@ class AdMobAdService implements AdService {
   final String bannerAdUnitId;
   RewardedAd? _preloadedAd;
   bool _isLoading = false;
+  bool _initialized = false;
+  Future<void>? _initFuture;
 
   AdMobAdService({
     String? rewardedAdUnitId,
@@ -92,20 +95,36 @@ class AdMobAdService implements AdService {
 
   @override
   Future<void> initialize() async {
-    if (kIsWeb || (!Platform.isAndroid && !Platform.isIOS)) return;
+    if (_initialized) return;
+    if (kIsWeb || (!Platform.isAndroid && !Platform.isIOS)) {
+      _initialized = true;
+      return;
+    }
     try {
       await MobileAds.instance.initialize();
-      preloadRewardedAd();
+      _initialized = true;
     } catch (e) {
       debugPrint('AdMob initialization error: $e');
     }
   }
 
+  Future<void> _ensureInitialized() => _initFuture ??= initialize();
+
   @override
   void preloadRewardedAd() {
     if (_preloadedAd != null || _isLoading) return;
     if (kIsWeb || (!Platform.isAndroid && !Platform.isIOS)) return;
+    if (!_initialized) {
+      unawaited(_ensureInitialized().then((_) {
+        if (_initialized) _startPreload();
+      }));
+      return;
+    }
+    _startPreload();
+  }
 
+  void _startPreload() {
+    if (_preloadedAd != null || _isLoading) return;
     _isLoading = true;
     RewardedAd.load(
       adUnitId: rewardedAdUnitId,
@@ -124,35 +143,54 @@ class AdMobAdService implements AdService {
     );
   }
 
-  Future<bool> _isAdBlockerActive() async {
-    if (kIsWeb) return false;
+  Future<bool> _canReachHostTls(String host) async {
+    SecureSocket? socket;
     try {
-      const adHosts = [
-        'googleads.g.doubleclick.net',
-        'pagead2.googlesyndication.com',
-      ];
+      socket = await SecureSocket.connect(
+        host,
+        443,
+        timeout: const Duration(seconds: 2),
+      );
+      return true;
+    } catch (_) {
+      return false;
+    } finally {
+      try {
+        await socket?.close();
+      } catch (_) {}
+    }
+  }
+
+  Future<AdOutcome> _diagnoseFailure() async {
+    if (kIsWeb) return AdOutcome.failedGracefully;
+    const adHosts = [
+      'googleads.g.doubleclick.net',
+      'pagead2.googlesyndication.com',
+    ];
+    try {
       for (final host in adHosts) {
         final addrs = await InternetAddress.lookup(host)
-            .timeout(const Duration(milliseconds: 1500));
-        if (addrs.isEmpty) return true;
-        for (final addr in addrs) {
-          if (addr.address == '0.0.0.0' || addr.address == '127.0.0.1') {
-            return true;
-          }
+            .timeout(const Duration(seconds: 2));
+        if (addrs.isEmpty ||
+            addrs.any(
+              (a) => a.isLoopback || a.address == '0.0.0.0' || a.address == '::',
+            )) {
+          return await _canReachHostTls('github.com')
+              ? AdOutcome.adBlocked
+              : AdOutcome.offline;
+        }
+        final tlsOk = await _canReachHostTls(host);
+        if (!tlsOk) {
+          return await _canReachHostTls('github.com')
+              ? AdOutcome.adBlocked
+              : AdOutcome.offline;
         }
       }
-      return false;
+      return AdOutcome.failedGracefully;
     } catch (_) {
-      try {
-        final general = await InternetAddress.lookup('google.com')
-            .timeout(const Duration(milliseconds: 1500));
-        if (general.isNotEmpty) {
-          return true;
-        }
-      } catch (_) {
-        return false;
-      }
-      return false;
+      return await _canReachHostTls('github.com')
+          ? AdOutcome.adBlocked
+          : AdOutcome.offline;
     }
   }
 
@@ -165,46 +203,52 @@ class AdMobAdService implements AdService {
       return AdOutcome.earnedReward;
     }
 
+    await _ensureInitialized();
+    if (!context.mounted) return AdOutcome.cancelled;
+
     RewardedAd? ad = _preloadedAd;
     if (ad == null) {
-      // Ad is not preloaded yet; show brief loader and wait up to 6s
-      if (!context.mounted) return AdOutcome.cancelled;
-
       final loadCompleter = Completer<RewardedAd?>();
       var dismissedByTimeout = false;
+      var dialogOpen = true;
 
-      showDialog<void>(
-        context: context,
-        barrierDismissible: true,
-        builder: (dialogCtx) => AlertDialog(
-          contentPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
-          content: Row(
-            children: [
-              const SizedBox(
-                width: 24,
-                height: 24,
-                child: CircularProgressIndicator(strokeWidth: 2.5),
-              ),
-              const SizedBox(width: 16),
-              Expanded(
-                child: Text(
-                  'Loading sponsor video…',
-                  style: Theme.of(dialogCtx).textTheme.bodyMedium,
+      unawaited(
+        showDialog<void>(
+          context: context,
+          barrierDismissible: false,
+          builder: (dialogCtx) => AlertDialog(
+            contentPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
+            content: Row(
+              children: [
+                const SizedBox(
+                  width: 24,
+                  height: 24,
+                  child: CircularProgressIndicator(strokeWidth: 2.5),
                 ),
+                const SizedBox(width: 16),
+                Expanded(
+                  child: Text(
+                    'Loading sponsor video…',
+                    style: Theme.of(dialogCtx).textTheme.bodyMedium,
+                  ),
+                ),
+              ],
+            ),
+            actions: [
+              TextButton(
+                onPressed: () {
+                  dismissedByTimeout = true;
+                  if (dialogOpen) {
+                    dialogOpen = false;
+                    Navigator.of(dialogCtx).pop();
+                  }
+                  if (!loadCompleter.isCompleted) loadCompleter.complete(null);
+                },
+                child: const Text('Cancel'),
               ),
             ],
           ),
-          actions: [
-            TextButton(
-              onPressed: () {
-                dismissedByTimeout = true;
-                Navigator.of(dialogCtx).pop();
-                if (!loadCompleter.isCompleted) loadCompleter.complete(null);
-              },
-              child: const Text('Cancel'),
-            ),
-          ],
-        ),
+        ).whenComplete(() => dialogOpen = false),
       );
 
       RewardedAd.load(
@@ -228,7 +272,8 @@ class AdMobAdService implements AdService {
       ad = await loadCompleter.future;
       timer.cancel();
 
-      if (context.mounted && !dismissedByTimeout) {
+      if (context.mounted && dialogOpen) {
+        dialogOpen = false;
         Navigator.of(context, rootNavigator: true).pop();
       }
 
@@ -240,12 +285,9 @@ class AdMobAdService implements AdService {
     }
 
     if (ad == null) {
-      final isBlocked = await _isAdBlockerActive();
+      final diagnosis = await _diagnoseFailure();
       preloadRewardedAd();
-      if (isBlocked) {
-        return AdOutcome.adBlocked;
-      }
-      return AdOutcome.failedGracefully;
+      return diagnosis;
     }
 
     final resultCompleter = Completer<AdOutcome>();

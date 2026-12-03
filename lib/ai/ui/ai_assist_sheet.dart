@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -6,10 +8,13 @@ import '../../core/di.dart';
 import '../../core/haptics.dart';
 import '../../editor/tab_manager.dart';
 import '../../monetization/entitlement_service.dart';
+import '../../monetization/license_status_service.dart';
 import '../../monetization/pro_paywall_sheet.dart';
+import '../../monetization/runtime_unlock_flow.dart';
 import '../../workspace/fs_service.dart';
 import '../ai_service.dart';
 import '../kriya_ai_context.dart';
+import 'ai_provider_config_sheet.dart';
 
 class AiChatMessage {
   final String role; // 'user' or 'assistant'
@@ -89,6 +94,7 @@ class _AiAssistSheetState extends State<AiAssistSheet> {
   String? _configuredKey;
   AiProvider _detectedProvider = AiProvider.unknown;
   bool _validatingKey = false;
+  bool _obscureSetupKey = true;
   String? _verifiedModel;
 
   List<EditorTab> _openTabs = [];
@@ -102,6 +108,13 @@ class _AiAssistSheetState extends State<AiAssistSheet> {
     super.initState();
     _initWorkspaceContext();
     _checkKey();
+    unawaited(
+      LicenseStatusService.syncIfRegistered(
+        onRevoked: () {
+          if (mounted) setState(() {});
+        },
+      ),
+    );
   }
 
   void _initWorkspaceContext() {
@@ -164,14 +177,17 @@ class _AiAssistSheetState extends State<AiAssistSheet> {
     if (!sl.isRegistered<AiService>()) return;
     final ai = sl<AiService>();
     final key = await ai.getApiKey();
+    final provider = await ai.getProvider();
     if (mounted) {
       String? model;
-      final provider =
-          (key != null && key.isNotEmpty) ? detectAiProvider(key) : AiProvider.unknown;
       if (provider == AiProvider.gemini && key != null) {
         try {
           model = await ai.resolveActiveGeminiModel(key);
-        } catch (_) {}
+        } catch (_) {
+          model = ai.getModelForProvider(provider);
+        }
+      } else if (provider != AiProvider.unknown) {
+        model = ai.getModelForProvider(provider);
       }
       setState(() {
         _configuredKey = key;
@@ -187,9 +203,16 @@ class _AiAssistSheetState extends State<AiAssistSheet> {
     }
   }
 
+  Future<void> _openProviderConfig() async {
+    await AiProviderConfigSheet.show(context);
+    if (mounted) {
+      await _checkKey();
+    }
+  }
+
   bool _isProUser() {
     if (!sl.isRegistered<EntitlementService>()) return false;
-    return sl<EntitlementService>().isRuntimeUnlocked('');
+    return sl<EntitlementService>().isPro;
   }
 
   void _scrollToBottom() {
@@ -236,13 +259,15 @@ class _AiAssistSheetState extends State<AiAssistSheet> {
       if (supportedModel != null) {
         await ai.setActiveGeminiModel(supportedModel);
       }
+      final resolvedModel = supportedModel ?? ai.getModelForProvider(detected);
 
       if (mounted) {
         setState(() {
           _configuredKey = clean;
           _detectedProvider = detected;
-          _verifiedModel = supportedModel;
+          _verifiedModel = resolvedModel;
           _apiKeyController.clear();
+          _obscureSetupKey = true;
           _validatingKey = false;
           _error = null;
         });
@@ -269,11 +294,50 @@ class _AiAssistSheetState extends State<AiAssistSheet> {
     final ai = sl<AiService>();
 
     if (!ai.canRequest(isPro)) {
-      if (mounted) {
-        final boughtPro = await showProPaywallSheet(context);
-        if (boughtPro && mounted) {
-          _sendPrompt(promptText);
+      if (!mounted) return;
+      final choice = await showDialog<String>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Daily Free AI Limit Reached'),
+          content: const Text(
+            'You have used your free daily AI prompts.\n\n'
+            'Watch a short sponsor ad for +3 extra prompts today, '
+            'or upgrade to Kriya Pro for unlimited AI help.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop('cancel'),
+              child: const Text('Cancel'),
+            ),
+            OutlinedButton(
+              onPressed: () => Navigator.of(ctx).pop('ad'),
+              child: const Text('Watch Ad (+3 Prompts)'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(ctx).pop('pro'),
+              child: const Text('Upgrade to Pro'),
+            ),
+          ],
+        ),
+      );
+      if (!mounted) return;
+
+      var unlocked = false;
+      if (choice == 'ad') {
+        unlocked = await unlockExtraQuotaWithAd(
+          context,
+          rewardTitle: '+3 AI Prompts',
+        );
+        if (unlocked && !_isProUser()) {
+          await ai.grantBonusQuota(3);
+          if (mounted) setState(() {});
         }
+      } else if (choice == 'pro') {
+        unlocked = await showProPaywallSheet(context);
+      }
+
+      if ((unlocked || _isProUser()) && mounted) {
+        await _sendPrompt(promptText);
       }
       return;
     }
@@ -394,7 +458,9 @@ class _AiAssistSheetState extends State<AiAssistSheet> {
       );
     }
 
-    final remaining = sl<AiService>().getRemainingQuotaToday(false);
+    final ai = sl<AiService>();
+    final remaining = ai.getRemainingQuotaToday(false);
+    final total = ai.getTotalQuotaToday();
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
       decoration: BoxDecoration(
@@ -402,7 +468,7 @@ class _AiAssistSheetState extends State<AiAssistSheet> {
         borderRadius: BorderRadius.circular(6),
       ),
       child: Text(
-        'Free: $remaining/3 left today',
+        'Free: $remaining/$total left today',
         style: TextStyle(
           color: remaining > 0 ? const Color(0xFF4FC3F7) : Colors.amber,
           fontSize: 10,
@@ -473,18 +539,57 @@ class _AiAssistSheetState extends State<AiAssistSheet> {
                             fontSize: 14,
                           ),
                         ),
-                        if (_configuredKey != null &&
-                            _detectedProvider != AiProvider.unknown)
-                          Text(
-                            _verifiedModel != null
-                                ? '${_detectedProvider.displayName} • $_verifiedModel'
-                                : _detectedProvider.displayName,
-                            style: const TextStyle(
-                              color: Color(0xFF00E676),
-                              fontSize: 10.5,
-                              fontWeight: FontWeight.w500,
+                        const SizedBox(height: 2),
+                        InkWell(
+                          onTap: _openProviderConfig,
+                          borderRadius: BorderRadius.circular(8),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFF111827),
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(
+                                color: (_configuredKey != null &&
+                                        _detectedProvider != AiProvider.unknown)
+                                    ? const Color(0xFF00E676).withValues(alpha: 0.35)
+                                    : const Color(0xFF1F2937),
+                              ),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Flexible(
+                                  child: Text(
+                                    (_configuredKey != null &&
+                                            _detectedProvider != AiProvider.unknown)
+                                        ? (_verifiedModel != null && _verifiedModel!.isNotEmpty
+                                            ? '${_detectedProvider.displayName} • $_verifiedModel'
+                                            : _detectedProvider.displayName)
+                                        : 'Configure Provider & Key',
+                                    style: TextStyle(
+                                      color: (_configuredKey != null &&
+                                              _detectedProvider != AiProvider.unknown)
+                                          ? const Color(0xFF00E676)
+                                          : Colors.white70,
+                                      fontSize: 10.5,
+                                      fontWeight: FontWeight.w500,
+                                    ),
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                                const SizedBox(width: 2),
+                                Icon(
+                                  Icons.keyboard_arrow_down_rounded,
+                                  size: 14,
+                                  color: (_configuredKey != null &&
+                                          _detectedProvider != AiProvider.unknown)
+                                      ? const Color(0xFF00E676)
+                                      : Colors.white54,
+                                ),
+                              ],
                             ),
                           ),
+                        ),
                       ],
                     ),
                   ),
@@ -689,6 +794,7 @@ class _AiAssistSheetState extends State<AiAssistSheet> {
           const SizedBox(height: 14),
           TextField(
             controller: _apiKeyController,
+            obscureText: _obscureSetupKey,
             style: const TextStyle(
               color: Colors.white,
               fontSize: 13,
@@ -707,6 +813,17 @@ class _AiAssistSheetState extends State<AiAssistSheet> {
               focusedBorder: OutlineInputBorder(
                 borderRadius: BorderRadius.circular(10),
                 borderSide: const BorderSide(color: Color(0xFF00E676)),
+              ),
+              suffixIcon: IconButton(
+                icon: Icon(
+                  _obscureSetupKey
+                      ? Icons.visibility_off_outlined
+                      : Icons.visibility_outlined,
+                  color: Colors.white54,
+                  size: 18,
+                ),
+                tooltip: _obscureSetupKey ? 'Show key' : 'Hide key',
+                onPressed: () => setState(() => _obscureSetupKey = !_obscureSetupKey),
               ),
             ),
             onChanged: (_) => setState(() {}),

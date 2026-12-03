@@ -51,6 +51,10 @@ class SyntaxThemes {
     name: 'GitHub Dark',
     styles: completeHighlightStyles({
       ...github.githubTheme,
+      'root': const TextStyle(
+        backgroundColor: Color(0xff0d1117),
+        color: Color(0xffe6edf3),
+      ),
       'keyword': const TextStyle(color: Color(0xffff7b72)),
       'string': const TextStyle(color: Color(0xffa5d6ff)),
       'comment': const TextStyle(color: Color(0xff8b949e)),

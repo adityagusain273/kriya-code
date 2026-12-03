@@ -1,8 +1,10 @@
 import 'dart:convert';
-import 'dart:io' show Platform;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
+
+import '../core/di.dart';
+import '../monetization/entitlement_service.dart';
 
 enum AiProvider {
   gemini('Google Gemini', 'https://aistudio.google.com/app/apikey', 'Free (15 RPM / 1,500 req/day)'),
@@ -42,93 +44,403 @@ class AiException implements Exception {
 }
 
 class AiService {
-  static const _secureApiKey = 'ai_user_api_key';
+  static const _legacySecureApiKey = 'ai_user_api_key';
   static const _legacyPrefApiKey = 'ai_user_api_key';
+  static const _secureKeyPrefix = 'ai_api_key_';
+  static const _activeProviderKey = 'ai_active_provider';
+  static const _modelPrefPrefix = 'ai_model_';
   static const _dailyCountKey = 'ai_daily_usage_count';
   static const _dailyDateKey = 'ai_daily_usage_date';
+  static const _dailyBonusKey = 'ai_daily_bonus_count';
+  static const _dailyBonusDateKey = 'ai_daily_bonus_date';
 
   static const int freeDailyQuota = 3;
 
+  static const List<AiProvider> supportedProviders = [
+    AiProvider.gemini,
+    AiProvider.groq,
+    AiProvider.openRouter,
+    AiProvider.github,
+    AiProvider.openAi,
+    AiProvider.anthropic,
+  ];
+
+  static const Map<AiProvider, List<String>> defaultModelsByProvider = {
+    AiProvider.gemini: [
+      'gemini-2.5-flash',
+      'gemini-2.5-flash-lite',
+      'gemini-2.0-flash',
+      'gemini-2.0-flash-lite',
+      'gemini-1.5-pro',
+    ],
+    AiProvider.groq: [
+      'llama-3.3-70b-versatile',
+      'llama-3.1-8b-instant',
+      'mixtral-8x7b-32768',
+      'gemma2-9b-it',
+    ],
+    AiProvider.openRouter: [
+      'google/gemini-2.0-flash-exp:free',
+      'meta-llama/llama-3.3-70b-instruct:free',
+      'deepseek/deepseek-chat-v3-0324:free',
+      'anthropic/claude-3.5-sonnet',
+      'openai/gpt-4o-mini',
+    ],
+    AiProvider.github: [
+      'gpt-4o-mini',
+      'gpt-4o',
+      'Meta-Llama-3.1-70B-Instruct',
+      'Phi-3.5-mini-instruct',
+    ],
+    AiProvider.openAi: [
+      'gpt-4o-mini',
+      'gpt-4o',
+      'gpt-4.1-mini',
+      'o3-mini',
+    ],
+    AiProvider.anthropic: [
+      'claude-3-5-haiku-20241022',
+      'claude-3-7-sonnet-20250219',
+      'claude-sonnet-4-20250514',
+      'claude-3-5-sonnet-20241022',
+    ],
+  };
+
+  static String maskApiKey(String key) {
+    final clean = key.trim();
+    if (clean.isEmpty) return '';
+    if (clean.length <= 8) {
+      return '•' * clean.length;
+    }
+    return '${clean.substring(0, 4)}••••${clean.substring(clean.length - 4)}';
+  }
+
+  static List<String> modelsForProvider(AiProvider provider) {
+    return defaultModelsByProvider[provider] ?? const [];
+  }
+
+  static String defaultModelFor(AiProvider provider) {
+    final list = modelsForProvider(provider);
+    return list.isNotEmpty ? list.first : '';
+  }
+
   final SharedPreferences _prefs;
   final FlutterSecureStorage _secureStorage;
+  final FlutterSecureStorage? _legacySecureStorage;
   final http.Client _client;
 
-  String? _cachedApiKey;
+  final Map<AiProvider, String> _cachedKeys = {};
+  bool _migratedLegacy = false;
+  String? _workingGeminiModel;
 
   AiService({
     required SharedPreferences prefs,
     FlutterSecureStorage? secureStorage,
     http.Client? client,
   })  : _prefs = prefs,
-        _secureStorage = secureStorage ?? const FlutterSecureStorage(),
+        _secureStorage = secureStorage ??
+            const FlutterSecureStorage(
+              aOptions: AndroidOptions(
+                encryptedSharedPreferences: true,
+                resetOnError: true,
+              ),
+            ),
+        _legacySecureStorage =
+            secureStorage == null ? const FlutterSecureStorage() : null,
         _client = client ?? http.Client();
 
-  Future<String?> getApiKey() async {
-    if (_cachedApiKey != null) return _cachedApiKey;
-    if (!Platform.environment.containsKey('FLUTTER_TEST')) {
+  String _storageKeyFor(AiProvider provider) => '$_secureKeyPrefix${provider.name}';
+
+  Future<void> _migrateLegacyKeysIfNeeded() async {
+    if (_migratedLegacy) return;
+    _migratedLegacy = true;
+
+    String? legacyKey;
+    try {
+      final fromEncrypted = await _secureStorage.read(key: _legacySecureApiKey);
+      if (fromEncrypted != null && fromEncrypted.isNotEmpty) {
+        legacyKey = fromEncrypted;
+      }
+    } catch (_) {}
+
+    if (legacyKey == null && _legacySecureStorage != null) {
       try {
-        final key = await _secureStorage.read(key: _secureApiKey);
-        if (key != null && key.isNotEmpty) {
-          _cachedApiKey = key;
-          return key;
+        final fromDefault = await _legacySecureStorage.read(key: _legacySecureApiKey);
+        if (fromDefault != null && fromDefault.isNotEmpty) {
+          legacyKey = fromDefault;
         }
       } catch (_) {}
     }
 
-    final legacy = _prefs.getString(_legacyPrefApiKey);
-    if (legacy != null && legacy.isNotEmpty) {
-      _cachedApiKey = legacy;
-      return legacy;
+    final fromPrefs = _prefs.getString(_legacyPrefApiKey);
+    if (fromPrefs != null && fromPrefs.isNotEmpty) {
+      legacyKey ??= fromPrefs;
+    }
+
+    if (legacyKey != null && legacyKey.isNotEmpty) {
+      final provider = detectAiProvider(legacyKey);
+      final existing = await _readSecureKey(provider);
+      if (existing == null || existing.isEmpty) {
+        await _writeSecureKey(provider, legacyKey);
+        _cachedKeys[provider] = legacyKey;
+      }
+      if (!_prefs.containsKey(_activeProviderKey)) {
+        await _prefs.setString(_activeProviderKey, provider.name);
+      }
+    }
+
+    try {
+      await _secureStorage.delete(key: _legacySecureApiKey);
+    } catch (_) {}
+    if (_legacySecureStorage != null) {
+      try {
+        await _legacySecureStorage.delete(key: _legacySecureApiKey);
+      } catch (_) {}
+    }
+    if (_prefs.containsKey(_legacyPrefApiKey)) {
+      await _prefs.remove(_legacyPrefApiKey);
+    }
+  }
+
+  Future<String?> _readSecureKey(AiProvider provider) async {
+    final storageKey = _storageKeyFor(provider);
+    try {
+      final value = await _secureStorage.read(key: storageKey);
+      if (value != null && value.isNotEmpty) {
+        return value;
+      }
+    } catch (_) {}
+
+    if (_legacySecureStorage != null) {
+      try {
+        final legacy = await _legacySecureStorage.read(key: storageKey);
+        if (legacy != null && legacy.isNotEmpty) {
+          await _secureStorage.write(key: storageKey, value: legacy);
+          await _legacySecureStorage.delete(key: storageKey);
+          return legacy;
+        }
+      } catch (_) {}
     }
     return null;
   }
 
-  Future<void> setApiKey(String apiKey) async {
-    final clean = apiKey.trim();
-    _cachedApiKey = clean.isEmpty ? null : clean;
-    _workingGeminiModel = null;
-    await _prefs.remove('ai_working_gemini_model');
-    if (clean.isEmpty) {
-      if (!Platform.environment.containsKey('FLUTTER_TEST')) {
-        try {
-          await _secureStorage.delete(key: _secureApiKey);
-        } catch (_) {}
+  Future<void> _writeSecureKey(AiProvider provider, String value) async {
+    await _secureStorage.write(key: _storageKeyFor(provider), value: value);
+  }
+
+  Future<void> _deleteSecureKey(AiProvider provider) async {
+    try {
+      await _secureStorage.delete(key: _storageKeyFor(provider));
+    } catch (_) {}
+    if (_legacySecureStorage != null) {
+      try {
+        await _legacySecureStorage.delete(key: _storageKeyFor(provider));
+      } catch (_) {}
+    }
+  }
+
+  AiProvider? _parseProvider(String? name) {
+    if (name == null || name.isEmpty) return null;
+    for (final p in AiProvider.values) {
+      if (p.name == name) return p;
+    }
+    return null;
+  }
+
+  Future<AiProvider> getActiveProvider() async {
+    await _migrateLegacyKeysIfNeeded();
+    final saved = _parseProvider(_prefs.getString(_activeProviderKey));
+    if (saved != null) {
+      final savedKey = await getApiKeyForProvider(saved);
+      if (savedKey != null && savedKey.isNotEmpty) {
+        return saved;
       }
-      await _prefs.remove(_legacyPrefApiKey);
+    }
+
+    for (final p in AiProvider.values) {
+      final key = await getApiKeyForProvider(p);
+      if (key != null && key.isNotEmpty) {
+        await _prefs.setString(_activeProviderKey, p.name);
+        return p;
+      }
+    }
+    return AiProvider.unknown;
+  }
+
+  Future<void> setActiveProvider(AiProvider provider) async {
+    await _prefs.setString(_activeProviderKey, provider.name);
+  }
+
+  Future<String?> getApiKeyForProvider(AiProvider provider) async {
+    await _migrateLegacyKeysIfNeeded();
+    final cached = _cachedKeys[provider];
+    if (cached != null && cached.isNotEmpty) return cached;
+
+    final key = await _readSecureKey(provider);
+    if (key != null && key.isNotEmpty) {
+      _cachedKeys[provider] = key;
+      return key;
+    }
+    return null;
+  }
+
+  Future<void> setApiKeyForProvider(AiProvider provider, String apiKey) async {
+    final clean = apiKey.trim();
+    if (clean.isEmpty) {
+      await removeApiKeyForProvider(provider);
       return;
     }
 
-    if (!Platform.environment.containsKey('FLUTTER_TEST')) {
-      try {
-        await _secureStorage.write(key: _secureApiKey, value: clean);
-        await _prefs.remove(_legacyPrefApiKey);
-        return;
-      } catch (_) {}
+    _cachedKeys[provider] = clean;
+    await _writeSecureKey(provider, clean);
+    await _prefs.remove(_legacyPrefApiKey);
+
+    if (provider == AiProvider.gemini) {
+      _workingGeminiModel = null;
+      await _prefs.remove('ai_working_gemini_model');
     }
-    await _prefs.setString(_legacyPrefApiKey, clean);
+
+    final currentActive = _parseProvider(_prefs.getString(_activeProviderKey));
+    if (currentActive == null || currentActive == AiProvider.unknown) {
+      await setActiveProvider(provider);
+    }
+  }
+
+  Future<void> removeApiKeyForProvider(AiProvider provider) async {
+    _cachedKeys.remove(provider);
+    await _deleteSecureKey(provider);
+    if (provider == AiProvider.gemini) {
+      _workingGeminiModel = null;
+      await _prefs.remove('ai_working_gemini_model');
+    }
+
+    final currentActive = _parseProvider(_prefs.getString(_activeProviderKey));
+    if (currentActive == provider) {
+      await _prefs.remove(_activeProviderKey);
+      for (final p in AiProvider.values) {
+        if (p == provider) continue;
+        final nextKey = await getApiKeyForProvider(p);
+        if (nextKey != null && nextKey.isNotEmpty) {
+          await setActiveProvider(p);
+          return;
+        }
+      }
+    }
+  }
+
+  Future<Set<AiProvider>> getConfiguredProviders() async {
+    await _migrateLegacyKeysIfNeeded();
+    final configured = <AiProvider>{};
+    for (final p in supportedProviders) {
+      final key = await getApiKeyForProvider(p);
+      if (key != null && key.isNotEmpty) {
+        configured.add(p);
+      }
+    }
+    return configured;
+  }
+
+  Future<String?> getMaskedKeyForProvider(AiProvider provider) async {
+    final key = await getApiKeyForProvider(provider);
+    if (key == null || key.isEmpty) return null;
+    return maskApiKey(key);
+  }
+
+  String getModelForProvider(AiProvider provider) {
+    final saved = _prefs.getString('$_modelPrefPrefix${provider.name}');
+    if (saved != null && saved.isNotEmpty) return saved;
+    if (provider == AiProvider.gemini) {
+      final working = _workingGeminiModel ?? _prefs.getString('ai_working_gemini_model');
+      if (working != null && working.isNotEmpty) return working;
+    }
+    return defaultModelFor(provider);
+  }
+
+  Future<void> setModelForProvider(AiProvider provider, String model) async {
+    final clean = model.trim();
+    if (clean.isEmpty) {
+      await _prefs.remove('$_modelPrefPrefix${provider.name}');
+      return;
+    }
+    await _prefs.setString('$_modelPrefPrefix${provider.name}', clean);
+    if (provider == AiProvider.gemini) {
+      _workingGeminiModel = clean;
+      await _prefs.setString('ai_working_gemini_model', clean);
+    }
+  }
+
+  Future<String?> getApiKey() async {
+    final active = await getActiveProvider();
+    if (active != AiProvider.unknown) {
+      final key = await getApiKeyForProvider(active);
+      if (key != null && key.isNotEmpty) return key;
+    }
+    return getApiKeyForProvider(AiProvider.unknown);
+  }
+
+  Future<void> setApiKey(String apiKey) async {
+    final clean = apiKey.trim();
+    if (clean.isEmpty) {
+      final active = await getActiveProvider();
+      await removeApiKeyForProvider(active);
+      return;
+    }
+
+    final detected = detectAiProvider(clean);
+    await setApiKeyForProvider(detected, clean);
+    await setActiveProvider(detected);
   }
 
   Future<AiProvider> getProvider() async {
-    final key = await getApiKey();
+    final active = await getActiveProvider();
+    final key = await getApiKeyForProvider(active);
     if (key == null || key.isEmpty) return AiProvider.unknown;
+    if (active != AiProvider.unknown) return active;
     return detectAiProvider(key);
   }
 
-  String _getTodayString() => DateTime.now().toIso8601String().split('T')[0];
+  DateTime _effectiveNow() {
+    if (sl.isRegistered<EntitlementService>()) {
+      return sl<EntitlementService>().effectiveNow.toLocal();
+    }
+    return DateTime.now();
+  }
+
+  String _getTodayString() => _effectiveNow().toIso8601String().split('T')[0];
 
   int getUsedQuotaToday() {
     final today = _getTodayString();
     final storedDate = _prefs.getString(_dailyDateKey);
-    if (storedDate != today) {
+    if (storedDate == null || today.compareTo(storedDate) > 0) {
       return 0;
     }
     return _prefs.getInt(_dailyCountKey) ?? 0;
   }
 
+  int getBonusQuotaToday() {
+    final today = _getTodayString();
+    final storedDate = _prefs.getString(_dailyBonusDateKey);
+    if (storedDate != today) return 0;
+    return _prefs.getInt(_dailyBonusKey) ?? 0;
+  }
+
+  int getTotalQuotaToday() => freeDailyQuota + getBonusQuotaToday();
+
+  Future<void> grantBonusQuota(int amount) async {
+    if (amount <= 0) return;
+    final today = _getTodayString();
+    final storedDate = _prefs.getString(_dailyBonusDateKey);
+    if (storedDate != null && today.compareTo(storedDate) < 0) return;
+    final current = storedDate == today ? (_prefs.getInt(_dailyBonusKey) ?? 0) : 0;
+    await _prefs.setString(_dailyBonusDateKey, today);
+    await _prefs.setInt(_dailyBonusKey, current + amount);
+  }
+
   int getRemainingQuotaToday(bool isPro) {
     if (isPro) return -1;
+    final total = getTotalQuotaToday();
     final used = getUsedQuotaToday();
-    return (freeDailyQuota - used).clamp(0, freeDailyQuota);
+    return (total - used).clamp(0, total);
   }
 
   bool canRequest(bool isPro) {
@@ -140,11 +452,12 @@ class AiService {
     if (isPro) return;
     final today = _getTodayString();
     final storedDate = _prefs.getString(_dailyDateKey);
-    var count = _prefs.getInt(_dailyCountKey) ?? 0;
-    if (storedDate != today) {
-      count = 0;
+    if (storedDate == null || today.compareTo(storedDate) > 0) {
       await _prefs.setString(_dailyDateKey, today);
+      await _prefs.setInt(_dailyCountKey, 1);
+      return;
     }
+    final count = _prefs.getInt(_dailyCountKey) ?? 0;
     await _prefs.setInt(_dailyCountKey, count + 1);
   }
 
@@ -167,6 +480,7 @@ class AiService {
     String? systemPrompt,
     bool isPro = false,
   }) async {
+    final provider = await getProvider();
     final apiKey = await getApiKey();
     if (apiKey == null || apiKey.isEmpty) {
       throw const AiException('No API key configured. Paste an API key in Settings.');
@@ -176,7 +490,6 @@ class AiService {
       throw const AiException('Daily free AI limit reached (3/3). Upgrade to Pro for unlimited AI.');
     }
 
-    final provider = detectAiProvider(apiKey);
     final responseText = await _dispatchMessages(
       provider: provider,
       apiKey: apiKey,
@@ -194,13 +507,14 @@ class AiService {
     required List<Map<String, String>> messages,
     String? systemPrompt,
   }) async {
+    final selectedModel = getModelForProvider(provider);
     switch (provider) {
       case AiProvider.gemini:
         return _callGemini(apiKey, messages, systemPrompt);
       case AiProvider.groq:
         return _callOpenAiCompatible(
           url: 'https://api.groq.com/openai/v1/chat/completions',
-          model: 'llama-3.3-70b-versatile',
+          model: selectedModel.isNotEmpty ? selectedModel : 'llama-3.3-70b-versatile',
           apiKey: apiKey,
           messages: messages,
           systemPrompt: systemPrompt,
@@ -208,7 +522,7 @@ class AiService {
       case AiProvider.openRouter:
         return _callOpenAiCompatible(
           url: 'https://openrouter.ai/api/v1/chat/completions',
-          model: 'google/gemini-2.0-flash-exp:free',
+          model: selectedModel.isNotEmpty ? selectedModel : 'google/gemini-2.0-flash-exp:free',
           apiKey: apiKey,
           messages: messages,
           systemPrompt: systemPrompt,
@@ -216,7 +530,7 @@ class AiService {
       case AiProvider.github:
         return _callOpenAiCompatible(
           url: 'https://models.inference.ai.azure.com/chat/completions',
-          model: 'gpt-4o-mini',
+          model: selectedModel.isNotEmpty ? selectedModel : 'gpt-4o-mini',
           apiKey: apiKey,
           messages: messages,
           systemPrompt: systemPrompt,
@@ -224,7 +538,7 @@ class AiService {
       case AiProvider.openAi:
         return _callOpenAiCompatible(
           url: 'https://api.openai.com/v1/chat/completions',
-          model: 'gpt-4o-mini',
+          model: selectedModel.isNotEmpty ? selectedModel : 'gpt-4o-mini',
           apiKey: apiKey,
           messages: messages,
           systemPrompt: systemPrompt,
@@ -240,11 +554,14 @@ class AiService {
           '• GitHub Models (ghp_...)',
         );
       case AiProvider.anthropic:
-        return _callAnthropic(apiKey, messages, systemPrompt);
+        return _callAnthropic(
+          apiKey,
+          messages,
+          systemPrompt,
+          model: selectedModel.isNotEmpty ? selectedModel : 'claude-3-5-haiku-20241022',
+        );
     }
   }
-
-  String? _workingGeminiModel;
 
   Future<List<String>> fetchSupportedGeminiModels(String apiKey) async {
     final clean = apiKey.trim();
@@ -287,8 +604,7 @@ class AiService {
   }
 
   Future<void> setActiveGeminiModel(String model) async {
-    _workingGeminiModel = model;
-    await _prefs.setString('ai_working_gemini_model', model);
+    await setModelForProvider(AiProvider.gemini, model);
   }
 
   Future<String> verifyAndResolveActiveGeminiModel(String apiKey) async {
@@ -339,8 +655,7 @@ class AiService {
         final res = await _client.post(uri, headers: headers, body: probeBody)
             .timeout(const Duration(seconds: 6));
         if (res.statusCode == 200) {
-          _workingGeminiModel = candidate;
-          await _prefs.setString('ai_working_gemini_model', candidate);
+          await setActiveGeminiModel(candidate);
           return candidate;
         }
       } catch (_) {}
@@ -350,12 +665,17 @@ class AiService {
       (m) => !m.contains('tts') && !m.contains('image'),
       orElse: () => sorted.first,
     );
-    _workingGeminiModel = fallback;
-    await _prefs.setString('ai_working_gemini_model', fallback);
+    await setActiveGeminiModel(fallback);
     return fallback;
   }
 
   Future<String> resolveActiveGeminiModel(String apiKey) async {
+    final explicitModel = _prefs.getString('${_modelPrefPrefix}gemini');
+    if (explicitModel != null && explicitModel.isNotEmpty) {
+      _workingGeminiModel = explicitModel;
+      return explicitModel;
+    }
+
     if (_workingGeminiModel != null) return _workingGeminiModel!;
 
     final cachedPref = _prefs.getString('ai_working_gemini_model');
@@ -449,8 +769,7 @@ class AiService {
             if (retryRes.statusCode == 200) {
               res = retryRes;
               currentModel = fallbackModel;
-              _workingGeminiModel = fallbackModel;
-              await _prefs.setString('ai_working_gemini_model', fallbackModel);
+              await setActiveGeminiModel(fallbackModel);
               break;
             }
           } catch (_) {}
@@ -529,7 +848,12 @@ class AiService {
     }
   }
 
-  Future<String> _callAnthropic(String apiKey, List<Map<String, String>> messages, String? systemPrompt) async {
+  Future<String> _callAnthropic(
+    String apiKey,
+    List<Map<String, String>> messages,
+    String? systemPrompt, {
+    String model = 'claude-3-5-haiku-20241022',
+  }) async {
     final uri = Uri.parse('https://api.anthropic.com/v1/messages');
     final formattedMessages = <Map<String, String>>[
       for (final m in messages)
@@ -545,7 +869,7 @@ class AiService {
           'Content-Type': 'application/json',
         },
         body: jsonEncode({
-          'model': 'claude-3-5-haiku-20241022',
+          'model': model,
           'max_tokens': 2048,
           if (systemPrompt != null && systemPrompt.isNotEmpty) 'system': systemPrompt,
           'messages': formattedMessages,

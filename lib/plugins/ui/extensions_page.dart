@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -9,6 +10,7 @@ import '../../editor/tab_manager.dart';
 import '../../execution/runtime_download_service.dart';
 import '../../execution/ui/downloads_page.dart';
 import '../../monetization/entitlement_service.dart';
+import '../../monetization/license_status_service.dart';
 import '../../monetization/pro_paywall_sheet.dart';
 import '../../monetization/runtime_unlock_flow.dart';
 import '../../workspace/device_import_service.dart';
@@ -198,7 +200,7 @@ class _ExtensionsPageState extends State<ExtensionsPage>
   }
 
   Future<void> _onExploreBundledTap(_ExtUi ext) async {
-    if (!_isUnlocked(ext.id, ext.runtimeId)) {
+    if (ext.runtimeId != null && !_isUnlocked(ext.id, ext.runtimeId)) {
       final unlocked = await ensureExtensionUnlocked(
         context,
         extensionId: ext.id,
@@ -248,6 +250,13 @@ class _ExtensionsPageState extends State<ExtensionsPage>
     }
     _refreshInstalled();
     _refreshCatalog();
+    unawaited(
+      LicenseStatusService.syncIfRegistered(
+        onRevoked: () {
+          if (mounted) setState(() {});
+        },
+      ),
+    );
   }
 
   @override
@@ -768,7 +777,7 @@ class _ExtensionsPageState extends State<ExtensionsPage>
     final showExplore = !searching || exploreCount > 0;
     final showInstalled = !searching || installedCount > 0;
 
-    final isPro = _entitlements?.isRuntimeUnlocked('') ?? false;
+    final isPro = _entitlements?.isPro ?? false;
 
     return Scaffold(
       appBar: AppBar(
@@ -1018,7 +1027,8 @@ class _ExtensionsPageState extends State<ExtensionsPage>
             ],
           );
         } else {
-          final unlocked = _isUnlocked(ext.id, ext.runtimeId);
+          final unlocked =
+              ext.runtimeId == null || _isUnlocked(ext.id, ext.runtimeId);
           if (!unlocked) {
             trailing = FilledButton.tonalIcon(
               icon: const Icon(Icons.lock_open_rounded, size: 14),

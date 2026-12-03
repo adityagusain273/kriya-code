@@ -173,7 +173,7 @@ class _CommandPaletteState extends State<CommandPalette> {
         },
       ),
       CommandPaletteAction(
-        label: 'AI: Toggle Floating Assistant Bot',
+        label: 'AI: Toggle AI Assistant Button',
         category: 'AI',
         icon: Icons.smart_toy_outlined,
         onExecute: () {

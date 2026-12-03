@@ -153,40 +153,53 @@ class SnippetService {
     _externalSnippets.remove(extensionId);
   }
 
+  static final Set<String> _loadedLanguages = {};
+  static const _assetLanguages = {
+    'c',
+    'cpp',
+    'css',
+    'dart',
+    'html',
+    'java',
+    'javascript',
+    'python',
+    'typescript',
+  };
+
+  static Future<void> loadLanguage(String languageId) async {
+    if (_assetsLoaded ||
+        !_assetLanguages.contains(languageId) ||
+        !_loadedLanguages.add(languageId)) {
+      return;
+    }
+    try {
+      final content = await rootBundle.loadString('assets/snippets/$languageId.json');
+      final decoded = jsonDecode(content) as Map<String, dynamic>;
+      final snippets = <Snippet>[];
+      for (final entry in decoded.entries) {
+        final snippetData = Map<String, dynamic>.from(entry.value as Map);
+        snippetData['prefix'] = entry.key;
+        snippets.add(Snippet.fromJson(snippetData));
+      }
+      _loadedSnippets[languageId] = snippets;
+    } catch (e) {
+      log('Failed to load snippets for $languageId: $e');
+    }
+  }
+
   static Future<void> loadAssets() async {
     if (_assetsLoaded) return;
-    // The languages that ship snippet files. Enumerated here rather than read from
-    // the asset manifest because Flutter no longer ships AssetManifest.json, which
-    // is why this function had never been called successfully and every file in
-    // assets/snippets/ was dead weight.
-    const languages = [
-      'c', 'cpp', 'css', 'dart', 'html', 'java', 'javascript', 'python',
-      'typescript',
-    ];
-
-    for (final languageId in languages) {
-      try {
-        final content = await rootBundle.loadString('assets/snippets/$languageId.json');
-        final decoded = jsonDecode(content) as Map<String, dynamic>;
-        final snippets = <Snippet>[];
-        for (final entry in decoded.entries) {
-          final snippetData = Map<String, dynamic>.from(entry.value as Map);
-          // The JSON is keyed by the trigger, so the key is the prefix.
-          snippetData['prefix'] = entry.key;
-          snippets.add(Snippet.fromJson(snippetData));
-        }
-        _loadedSnippets[languageId] = snippets;
-      } catch (e) {
-        // A missing or malformed snippet file must not stop the editor starting;
-        // the built-in snippets for that language still apply.
-        log('Failed to load snippets for $languageId: $e');
-      }
-    }
+    await Future.wait(_assetLanguages.map(loadLanguage));
     _assetsLoaded = true;
   }
 
   static List<Snippet> forLanguage(String? languageId) {
     if (languageId == null) return [];
+    if (!_assetsLoaded &&
+        _assetLanguages.contains(languageId) &&
+        !_loadedLanguages.contains(languageId)) {
+      loadLanguage(languageId);
+    }
     
     final assetSnippets = _loadedSnippets[languageId] ?? [];
     final builtInSnippets = _builtInSnippets[languageId] ?? [];

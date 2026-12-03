@@ -81,7 +81,14 @@ if (!allowDebugKeyForRelease &&
 android {
     namespace = "com.kriya.editor"
     compileSdk = 36
-    ndkVersion = flutter.ndkVersion
+    ndkVersion = "28.2.13676358"
+
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
+        }
+    }
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -95,6 +102,11 @@ android {
         versionCode = flutter.versionCode
         versionName = flutter.versionName
         manifestPlaceholders["admobAppId"] = (project.findProperty("bcode.admobAppId") as String?) ?: "ca-app-pub-1244539971368385~1987349483"
+        externalNativeBuild {
+            cmake {
+                cppFlags += listOf("-std=c++17", "-fvisibility=hidden", "-O2")
+            }
+        }
     }
 
     packaging {

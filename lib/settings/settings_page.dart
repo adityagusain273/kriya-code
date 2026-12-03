@@ -16,7 +16,7 @@ import '../execution/termux_runner.dart';
 import '../monetization/entitlement_service.dart';
 import '../monetization/pro_paywall_sheet.dart';
 import '../ai/ai_service.dart';
-import '../ai/ui/ai_assist_sheet.dart';
+import '../ai/ui/ai_provider_config_sheet.dart';
 import 'settings_store.dart';
 
 bool _customLicensesRegistered = false;
@@ -77,6 +77,7 @@ class _SettingsPageState extends State<SettingsPage> {
   bool _termuxAllowed = false;
   bool _termuxChecking = true;
   String _version = '';
+  String _packageName = 'com.kriya.editor';
 
   @override
   void initState() {
@@ -89,7 +90,12 @@ class _SettingsPageState extends State<SettingsPage> {
   Future<void> _loadVersion() async {
     final info = await PackageInfo.fromPlatform();
     if (!mounted) return;
-    setState(() => _version = '${info.version}+${info.buildNumber}');
+    setState(() {
+      _version = '${info.version}+${info.buildNumber}';
+      if (info.packageName.isNotEmpty) {
+        _packageName = info.packageName;
+      }
+    });
   }
 
   Future<void> _checkTermux() async {
@@ -149,6 +155,20 @@ class _SettingsPageState extends State<SettingsPage> {
     );
   }
 
+  Future<({AiProvider provider, String? maskedKey, String model})> _loadAiSummary() async {
+    if (!sl.isRegistered<AiService>()) {
+      return (provider: AiProvider.unknown, maskedKey: null, model: '');
+    }
+    final ai = sl<AiService>();
+    final provider = await ai.getProvider();
+    if (provider == AiProvider.unknown) {
+      return (provider: AiProvider.unknown, maskedKey: null, model: '');
+    }
+    final masked = await ai.getMaskedKeyForProvider(provider);
+    final model = ai.getModelForProvider(provider);
+    return (provider: provider, maskedKey: masked, model: model);
+  }
+
   List<Widget> _editorSection() => [
           _sectionHeader('Editor'),
           ListTile(
@@ -162,11 +182,10 @@ class _SettingsPageState extends State<SettingsPage> {
                     max: 64,
                     divisions: 56,
                     label: _fontSize.round().toString(),
+                    semanticFormatterCallback: (v) => '${v.round()} point font size',
                     value: _fontSize,
-                    onChanged: (v) {
-                      setState(() => _fontSize = v);
-                      widget.store.fontSize = v;
-                    },
+                    onChanged: (v) => setState(() => _fontSize = v),
+                    onChangeEnd: (v) => widget.store.fontSize = v,
                   ),
                 ),
                 Text(_fontSize.round().toString(), style: const TextStyle(fontSize: 12)),
@@ -254,11 +273,11 @@ class _SettingsPageState extends State<SettingsPage> {
                       max: 5000,
                       divisions: 9,
                       label: '${(_autoSaveDelay / 1000).toStringAsFixed(1)}s',
+                      semanticFormatterCallback: (v) =>
+                          '${(v / 1000).toStringAsFixed(1)} seconds',
                       value: _autoSaveDelay.toDouble(),
-                      onChanged: (v) {
-                        setState(() => _autoSaveDelay = v.round());
-                        widget.store.autoSaveDelayMs = v.round();
-                      },
+                      onChanged: (v) => setState(() => _autoSaveDelay = v.round()),
+                      onChangeEnd: (v) => widget.store.autoSaveDelayMs = v.round(),
                     ),
                   ),
                   Text('${(_autoSaveDelay / 1000).toStringAsFixed(1)}s',
@@ -270,27 +289,28 @@ class _SettingsPageState extends State<SettingsPage> {
           _sectionHeader('AI Assistant'),
           SwitchListTile(
             secondary: const Icon(Icons.smart_toy_outlined, color: Color(0xFF00E676)),
-            title: const Text('Floating AI Bot'),
-            subtitle: const Text('Interactive copilot badge in editor; waves on syntax errors'),
+            title: const Text('AI Assistant'),
+            subtitle: const Text('Show AI Assistant button in editor toolbar'),
             value: widget.store.showAiBot,
             onChanged: (v) {
               setState(() {});
               widget.store.showAiBot = v;
             },
           ),
-          FutureBuilder<String?>(
-            future: sl.isRegistered<AiService>() ? sl<AiService>().getApiKey() : Future.value(null),
+          FutureBuilder<({AiProvider provider, String? maskedKey, String model})>(
+            future: _loadAiSummary(),
             builder: (context, snapshot) {
-              final key = snapshot.data;
-              final hasKey = key != null && key.isNotEmpty;
-              final provider = hasKey ? detectAiProvider(key) : null;
+              final data = snapshot.data;
+              final hasKey = data != null && data.maskedKey != null && data.maskedKey!.isNotEmpty;
+              final provider = data?.provider ?? AiProvider.unknown;
+              final model = data?.model ?? '';
               return ListTile(
                 leading: const Icon(Icons.key_rounded, color: Color(0xFF00E676)),
-                title: const Text('AI API Key & Provider'),
+                title: const Text('AI Provider, Keys & Models'),
                 subtitle: Text(
                   hasKey
-                      ? 'Connected: ${provider?.displayName ?? "Custom Key"}'
-                      : 'Configure Gemini, Groq, Claude, OpenAI API key',
+                      ? '${provider.displayName}${model.isNotEmpty ? ' • $model' : ''} (${data.maskedKey})'
+                      : 'Configure Gemini, Groq, Claude, OpenAI API keys',
                 ),
                 trailing: hasKey
                     ? Container(
@@ -303,7 +323,7 @@ class _SettingsPageState extends State<SettingsPage> {
                           ),
                         ),
                         child: Text(
-                          provider?.displayName.toUpperCase() ?? 'ACTIVE',
+                          provider.displayName.toUpperCase(),
                           style: const TextStyle(
                             color: Color(0xFF00E676),
                             fontSize: 10,
@@ -313,7 +333,7 @@ class _SettingsPageState extends State<SettingsPage> {
                       )
                     : const Icon(Icons.chevron_right),
                 onTap: () async {
-                  await AiAssistSheet.show(context);
+                  await AiProviderConfigSheet.show(context);
                   if (mounted) setState(() {});
                 },
               );
@@ -451,7 +471,7 @@ class _SettingsPageState extends State<SettingsPage> {
                   await _checkTermux();
                 },
                 style: FilledButton.styleFrom(
-                  visualDensity: VisualDensity.compact,
+                  minimumSize: const Size(64, 44),
                 ),
                 child: const Text('Grant'),
               ),
@@ -466,7 +486,7 @@ class _SettingsPageState extends State<SettingsPage> {
               trailing: FilledButton.tonal(
                 onPressed: () => _showTermuxSetupDialog(context),
                 style: FilledButton.styleFrom(
-                  visualDensity: VisualDensity.compact,
+                  minimumSize: const Size(64, 44),
                 ),
                 child: const Text('Setup'),
               ),
@@ -487,7 +507,9 @@ class _SettingsPageState extends State<SettingsPage> {
           _sectionHeader('About'),
           ListTile(
             title: const Text('Kriya'),
-            subtitle: Text('Version ${_version.isEmpty ? '' : _version.split('+').first} · com.bcode.editor'),
+            subtitle: Text(
+              'Version ${_version.isEmpty ? '' : _version.split('+').first} · $_packageName',
+            ),
           ),
           ListTile(
             leading: const Icon(Icons.system_update_alt_rounded),
@@ -523,7 +545,7 @@ class _SettingsPageState extends State<SettingsPage> {
           Builder(
             builder: (ctx) {
               final isPro = sl.isRegistered<EntitlementService>() &&
-                  sl<EntitlementService>().isRuntimeUnlocked('');
+                  sl<EntitlementService>().isPro;
               return ListTile(
                 leading: const Icon(Icons.bolt_rounded, color: Color(0xFF00E676)),
                 title: const Text('Kriya Pro'),
@@ -589,40 +611,41 @@ class _SettingsPageState extends State<SettingsPage> {
     final messenger = ScaffoldMessenger.of(context);
     final List<String> attachedScreenshots = [];
 
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (context, setState) {
-          return AlertDialog(
-            title: const Text('Report a Bug / Feedback'),
-            content: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text(
-                    'Describe what went wrong or send us feedback. Crash logs and device info will be attached automatically.',
-                    style: TextStyle(fontSize: 13),
-                  ),
-                  const SizedBox(height: 12),
-                  TextField(
-                    controller: controller,
-                    maxLines: 4,
-                    decoration: const InputDecoration(
-                      hintText: 'What happened?',
-                      border: OutlineInputBorder(),
+    try {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => StatefulBuilder(
+          builder: (context, setState) {
+            return AlertDialog(
+              title: const Text('Report a Bug / Feedback'),
+              content: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Describe what went wrong or send us feedback. Crash logs and device info will be attached automatically.',
+                      style: TextStyle(fontSize: 13),
                     ),
-                  ),
-                  const SizedBox(height: 16),
-                  const Text('Attachments', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
-                  const SizedBox(height: 8),
-                  if (attachedScreenshots.isNotEmpty)
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: attachedScreenshots.map((file) {
-                        return Chip(
-                          label: Text(file, style: const TextStyle(fontSize: 12)),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: controller,
+                      maxLines: 4,
+                      decoration: const InputDecoration(
+                        hintText: 'What happened?',
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                    const Text('Attachments', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
+                    const SizedBox(height: 8),
+                    if (attachedScreenshots.isNotEmpty)
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: attachedScreenshots.map((file) {
+                          return Chip(
+                            label: Text(file, style: const TextStyle(fontSize: 12)),
                           onDeleted: () {
                             setState(() => attachedScreenshots.remove(file));
                           },
@@ -663,83 +686,95 @@ class _SettingsPageState extends State<SettingsPage> {
       ),
     );
 
-    if (confirmed == true && mounted) {
-      await CrashReporter.submitBugReport(
-        userMessage: controller.text,
-        screenshotNames: attachedScreenshots,
-      );
-      if (!mounted) return;
-      messenger.showSnackBar(
-        SnackBar(
-          content: Text(
-            attachedScreenshots.isEmpty
-                ? 'Opening your email app…'
-                : 'Opening your email app — attach the screenshots you picked.',
+      if (confirmed == true && mounted) {
+        await CrashReporter.submitBugReport(
+          userMessage: controller.text,
+          screenshotNames: attachedScreenshots,
+        );
+        if (!mounted) return;
+        messenger.showSnackBar(
+          SnackBar(
+            content: Text(
+              attachedScreenshots.isEmpty
+                  ? 'Opening your email app…'
+                  : 'Opening your email app — attach the screenshots you picked.',
+            ),
+            duration: const Duration(seconds: 3),
           ),
-          duration: const Duration(seconds: 3),
-        ),
-      );
+        );
+      }
+    } finally {
+      controller.dispose();
     }
   }
+
+  Widget _termuxCodeBox(String command) => Container(
+        width: double.infinity,
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        decoration: BoxDecoration(
+          color: const Color(0xFF1E1E1E),
+          borderRadius: BorderRadius.circular(6),
+        ),
+        child: Text(
+          command,
+          style: const TextStyle(
+            fontSize: 12,
+            fontFamily: 'monospace',
+            color: Color(0xFFE6EDF3),
+          ),
+        ),
+      );
 
   Future<void> _showTermuxSetupDialog(BuildContext context) async {
     await showDialog<void>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Termux Setup & Permissions'),
-        content: const SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                '1. Install Termux from F-Droid (recommended)',
-                style: TextStyle(fontSize: 13),
-              ),
-              SizedBox(height: 8),
-              Text(
-                '2. Install compilers & runtimes in Termux:',
-                style: TextStyle(fontSize: 13),
-              ),
-              SizedBox(height: 4),
-              Text(
-                '   pkg install python nodejs clang make',
-                style: TextStyle(
-                  fontSize: 12,
-                  fontFamily: 'monospace',
-                  backgroundColor: Color(0xFF1E1E1E),
+      builder: (ctx) {
+        final isDark = Theme.of(ctx).brightness == Brightness.dark;
+        final warningColor =
+            isDark ? const Color(0xFFFFB74D) : const Color(0xFFBF360C);
+        return AlertDialog(
+          title: const Text('Termux Setup & Permissions'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  '1. Install Termux from F-Droid (recommended)',
+                  style: TextStyle(fontSize: 13),
                 ),
-              ),
-              SizedBox(height: 8),
-              Text(
-                '3. Enable external app execution in Termux:',
-                style: TextStyle(fontSize: 13),
-              ),
-              SizedBox(height: 4),
-              Text(
-                '   echo "allow-external-apps = true" >> ~/.termux/termux.properties',
-                style: TextStyle(
-                  fontSize: 12,
-                  fontFamily: 'monospace',
-                  backgroundColor: Color(0xFF1E1E1E),
+                const SizedBox(height: 8),
+                const Text(
+                  '2. Install compilers & runtimes in Termux:',
+                  style: TextStyle(fontSize: 13),
                 ),
-              ),
-              SizedBox(height: 8),
-              Text(
-                '4. Grant RUN_COMMAND permission when prompted by Kriya.',
-                style: TextStyle(fontSize: 13),
-              ),
-              SizedBox(height: 12),
-              Text(
-                'Important Warnings & Consequences:\n'
-                '• If RUN_COMMAND permission is revoked, Kriya cannot execute code or commands in Termux.\n'
-                '• If allow-external-apps is not enabled, Termux blocks all execution requests from Kriya.\n'
-                '• Workspace projects are automatically synchronized into Termux cache for multi-file builds.',
-                style: TextStyle(fontSize: 12, color: Colors.orange),
-              ),
-            ],
+                const SizedBox(height: 4),
+                _termuxCodeBox('pkg install python nodejs clang make'),
+                const SizedBox(height: 8),
+                const Text(
+                  '3. Enable external app execution in Termux:',
+                  style: TextStyle(fontSize: 13),
+                ),
+                const SizedBox(height: 4),
+                _termuxCodeBox(
+                  'echo "allow-external-apps = true" >> ~/.termux/termux.properties',
+                ),
+                const SizedBox(height: 8),
+                const Text(
+                  '4. Grant RUN_COMMAND permission when prompted by Kriya.',
+                  style: TextStyle(fontSize: 13),
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  'Important Warnings & Consequences:\n'
+                  '• If RUN_COMMAND permission is revoked, Kriya cannot execute code or commands in Termux.\n'
+                  '• If allow-external-apps is not enabled, Termux blocks all execution requests from Kriya.\n'
+                  '• Workspace projects are automatically synchronized into Termux cache for multi-file builds.',
+                  style: TextStyle(fontSize: 12, color: warningColor),
+                ),
+              ],
+            ),
           ),
-        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx),
@@ -763,7 +798,8 @@ class _SettingsPageState extends State<SettingsPage> {
               child: const Text('Get Termux'),
             ),
         ],
-      ),
+      );
+      },
     );
   }
 

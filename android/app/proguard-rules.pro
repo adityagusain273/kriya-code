@@ -11,9 +11,10 @@
 # ---------------------------------------------------------------------------
 # App code
 # ---------------------------------------------------------------------------
-# MainActivity is referenced from the manifest, so R8 keeps it. The plugin classes
-# are only reached reflectively by the Flutter engine's generated registrant.
--keep class com.kriya.editor.** { *; }
+# MainActivity is referenced from the manifest, so R8 keeps it. The native
+# plugin classes keep any JNI native methods via `-keepclasseswithmembernames`
+# below, while helper methods and sibling plugins remain shrinkable/obfuscated.
+-keep class com.kriya.editor.MainActivity { *; }
 
 # Keep annotations + generic signatures. Required by anything that reflects on
 # types (commons-compress codecs, JCE provider lookup, Flutter plugin registration).

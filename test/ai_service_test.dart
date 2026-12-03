@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -47,6 +48,7 @@ void main() {
     late SharedPreferences prefs;
 
     setUp(() async {
+      FlutterSecureStorage.setMockInitialValues({});
       SharedPreferences.setMockInitialValues({});
       prefs = await SharedPreferences.getInstance();
     });
@@ -61,6 +63,43 @@ void main() {
 
       await service.setApiKey('');
       expect(await service.getApiKey(), isNull);
+    });
+
+    test('never stores API keys in SharedPreferences and migrates legacy key', () async {
+      await prefs.setString('ai_user_api_key', 'gsk_legacy_pref_key_9999');
+      final service = AiService(prefs: prefs);
+
+      final key = await service.getApiKey();
+      expect(key, equals('gsk_legacy_pref_key_9999'));
+      expect(await service.getProvider(), equals(AiProvider.groq));
+      expect(prefs.getString('ai_user_api_key'), isNull);
+
+      await service.setApiKeyForProvider(AiProvider.openAi, 'sk-new-openai-1234');
+      expect(prefs.getString('ai_user_api_key'), isNull);
+      expect(prefs.getString('ai_api_key_openai'), isNull);
+    });
+
+    test('supports per-provider keys, active provider switching, and model switching', () async {
+      final service = AiService(prefs: prefs);
+
+      await service.setApiKeyForProvider(AiProvider.gemini, 'AIzaSyGeminiKey1234');
+      await service.setApiKeyForProvider(AiProvider.groq, 'gsk_GroqKey5678');
+
+      expect(await service.getActiveProvider(), equals(AiProvider.gemini));
+      expect(await service.getApiKey(), equals('AIzaSyGeminiKey1234'));
+
+      await service.setActiveProvider(AiProvider.groq);
+      expect(await service.getActiveProvider(), equals(AiProvider.groq));
+      expect(await service.getApiKey(), equals('gsk_GroqKey5678'));
+
+      await service.setModelForProvider(AiProvider.groq, 'llama-3.1-8b-instant');
+      expect(service.getModelForProvider(AiProvider.groq), equals('llama-3.1-8b-instant'));
+
+      expect(
+        await service.getMaskedKeyForProvider(AiProvider.gemini),
+        equals('AIza••••1234'),
+      );
+      expect(AiService.maskApiKey('short'), equals('•••••'));
     });
 
     test('tracks daily quota for free tier and allows 3 requests', () async {
@@ -91,12 +130,32 @@ void main() {
       expect(service.getRemainingQuotaToday(true), equals(-1));
       expect(service.canRequest(true), isTrue);
     });
+
+    test('grantBonusQuota increases today quota and resists clock rollback', () async {
+      final service = AiService(prefs: prefs);
+      await service.recordRequest(false);
+      await service.recordRequest(false);
+      await service.recordRequest(false);
+      expect(service.canRequest(false), isFalse);
+
+      await service.grantBonusQuota(3);
+      expect(service.getTotalQuotaToday(), equals(6));
+      expect(service.getRemainingQuotaToday(false), equals(3));
+      expect(service.canRequest(false), isTrue);
+
+      // Simulate rolling system clock back to yesterday against future stored date.
+      final futureDate = DateTime.now().add(const Duration(days: 2)).toIso8601String().split('T')[0];
+      await prefs.setString('ai_daily_usage_date', futureDate);
+      await prefs.setInt('ai_daily_usage_count', 3);
+      expect(service.getUsedQuotaToday(), equals(3));
+    });
   });
 
   group('AiService Completion Dispatch', () {
     late SharedPreferences prefs;
 
     setUp(() async {
+      FlutterSecureStorage.setMockInitialValues({});
       SharedPreferences.setMockInitialValues({});
       prefs = await SharedPreferences.getInstance();
     });

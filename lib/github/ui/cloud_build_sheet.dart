@@ -8,7 +8,9 @@ import '../../core/di.dart';
 import '../../core/result.dart';
 import '../../editor/templates/ci_templates.dart';
 import '../../monetization/entitlement_service.dart';
+import '../../monetization/license_status_service.dart';
 import '../../monetization/pro_paywall_sheet.dart';
+import '../../monetization/runtime_unlock_flow.dart';
 import '../../workspace/fs_service.dart';
 import '../api_client.dart';
 import '../artifact_installer.dart';
@@ -40,10 +42,20 @@ class CloudBuildSheet extends StatefulWidget {
 
   static const String cloudBuildQuotaDateKey = 'bcode_cloud_build_quota_date';
   static const String cloudBuildQuotaCountKey = 'bcode_cloud_build_quota_count';
+  static const String cloudBuildBonusDateKey = 'bcode_cloud_build_bonus_date';
+  static const String cloudBuildBonusCountKey = 'bcode_cloud_build_bonus_count';
   static const int maxFreeDailyCloudBuilds = 2;
 
+  static DateTime _effectiveNow([DateTime? date]) {
+    if (date != null) return date;
+    if (sl.isRegistered<EntitlementService>()) {
+      return sl<EntitlementService>().effectiveNow.toLocal();
+    }
+    return DateTime.now();
+  }
+
   static String todayDateString([DateTime? date]) {
-    final now = date ?? DateTime.now();
+    final now = _effectiveNow(date);
     final y = now.year.toString().padLeft(4, '0');
     final m = now.month.toString().padLeft(2, '0');
     final d = now.day.toString().padLeft(2, '0');
@@ -53,7 +65,15 @@ class CloudBuildSheet extends StatefulWidget {
   static Future<int> getDailyBuildCount(SharedPreferences prefs, [DateTime? now]) async {
     final today = todayDateString(now);
     final savedDate = prefs.getString(cloudBuildQuotaDateKey);
-    if (savedDate != today) {
+    if (savedDate == null) {
+      await prefs.setString(cloudBuildQuotaDateKey, today);
+      await prefs.setInt(cloudBuildQuotaCountKey, 0);
+      return 0;
+    }
+    if (today.compareTo(savedDate) < 0) {
+      return prefs.getInt(cloudBuildQuotaCountKey) ?? 0;
+    }
+    if (today.compareTo(savedDate) > 0) {
       await prefs.setString(cloudBuildQuotaDateKey, today);
       await prefs.setInt(cloudBuildQuotaCountKey, 0);
       return 0;
@@ -64,12 +84,33 @@ class CloudBuildSheet extends StatefulWidget {
   static Future<void> incrementDailyBuildCount(SharedPreferences prefs, [DateTime? now]) async {
     final today = todayDateString(now);
     final savedDate = prefs.getString(cloudBuildQuotaDateKey);
-    int count = 0;
-    if (savedDate == today) {
-      count = prefs.getInt(cloudBuildQuotaCountKey) ?? 0;
+    if (savedDate == null || today.compareTo(savedDate) > 0) {
+      await prefs.setString(cloudBuildQuotaDateKey, today);
+      await prefs.setInt(cloudBuildQuotaCountKey, 1);
+      return;
     }
-    await prefs.setString(cloudBuildQuotaDateKey, today);
+    final count = prefs.getInt(cloudBuildQuotaCountKey) ?? 0;
     await prefs.setInt(cloudBuildQuotaCountKey, count + 1);
+  }
+
+  static Future<int> getDailyBonusCount(SharedPreferences prefs, [DateTime? now]) async {
+    final today = todayDateString(now);
+    final savedDate = prefs.getString(cloudBuildBonusDateKey);
+    if (savedDate != today) return 0;
+    return prefs.getInt(cloudBuildBonusCountKey) ?? 0;
+  }
+
+  static Future<void> grantBonusBuild(
+    SharedPreferences prefs, {
+    int amount = 1,
+    DateTime? now,
+  }) async {
+    final today = todayDateString(now);
+    final savedDate = prefs.getString(cloudBuildBonusDateKey);
+    if (savedDate != null && today.compareTo(savedDate) < 0) return;
+    final current = savedDate == today ? (prefs.getInt(cloudBuildBonusCountKey) ?? 0) : 0;
+    await prefs.setString(cloudBuildBonusDateKey, today);
+    await prefs.setInt(cloudBuildBonusCountKey, current + amount);
   }
 
   static Future<void> show(
@@ -145,6 +186,13 @@ class _CloudBuildSheetState extends State<CloudBuildSheet> {
   @override
   void initState() {
     super.initState();
+    unawaited(
+      LicenseStatusService.syncIfRegistered(
+        onRevoked: () {
+          if (mounted) setState(() {});
+        },
+      ),
+    );
     _load();
   }
 
@@ -197,7 +245,7 @@ class _CloudBuildSheetState extends State<CloudBuildSheet> {
 
   bool _isProUser() {
     if (!sl.isRegistered<EntitlementService>()) return false;
-    return sl<EntitlementService>().isRuntimeUnlocked('');
+    return sl<EntitlementService>().isPro;
   }
 
   Future<void> _trigger() async {
@@ -209,14 +257,56 @@ class _CloudBuildSheetState extends State<CloudBuildSheet> {
     if (!isPro) {
       final prefs = await SharedPreferences.getInstance();
       final count = await CloudBuildSheet.getDailyBuildCount(prefs);
-      if (count >= CloudBuildSheet.maxFreeDailyCloudBuilds) {
+      final bonus = await CloudBuildSheet.getDailyBonusCount(prefs);
+      final allowed = CloudBuildSheet.maxFreeDailyCloudBuilds + bonus;
+      if (count >= allowed) {
         if (!mounted) return;
-        final boughtPro = await showProPaywallSheet(context);
+        final choice = await showDialog<String>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text('Daily Free Build Limit Reached'),
+            content: const Text(
+              'You have used your free daily Cloud Builds.\n\n'
+              'Watch a short sponsor ad for +1 extra Cloud Build today, '
+              'or upgrade to Kriya Pro for unlimited builds.',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(ctx).pop('cancel'),
+                child: const Text('Cancel'),
+              ),
+              OutlinedButton(
+                onPressed: () => Navigator.of(ctx).pop('ad'),
+                child: const Text('Watch Ad (+1 Build)'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.of(ctx).pop('pro'),
+                child: const Text('Upgrade to Pro'),
+              ),
+            ],
+          ),
+        );
+        if (!mounted) return;
+
+        var unlockedBuild = false;
+        if (choice == 'ad') {
+          unlockedBuild = await unlockExtraQuotaWithAd(
+            context,
+            rewardTitle: '+1 Cloud Build',
+          );
+          if (unlockedBuild && !_isProUser()) {
+            await CloudBuildSheet.grantBonusBuild(prefs);
+          }
+        } else if (choice == 'pro') {
+          unlockedBuild = await showProPaywallSheet(context);
+        }
+
         final isProNow = _isProUser();
-        if (!boughtPro && !isProNow) {
+        if (!unlockedBuild && !isProNow) {
           if (mounted) {
             setState(() {
-              _message = 'Daily free build quota reached (2/2). Upgrade to Pro for unlimited builds.';
+              _message =
+                  'Daily free build quota reached ($count/$allowed). Watch an ad for +1 build or upgrade to Pro.';
             });
           }
           return;

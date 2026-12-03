@@ -65,6 +65,7 @@ class _GitWorkspacePageState extends State<GitWorkspacePage> {
   }
 
   Future<Repository> _openImpl() async {
+    await GitService.ensureInitialized();
     return Repository.open(widget.repoDir);
   }
 

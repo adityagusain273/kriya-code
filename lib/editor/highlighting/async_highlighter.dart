@@ -3,9 +3,24 @@ import 'dart:isolate';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
-import 'package:highlight/highlight.dart' as hl;
 import 'package:highlight/highlight_core.dart';
-import 'package:highlight/languages/all.dart';
+import 'package:highlight/languages/all.dart' deferred as all_langs;
+import 'package:highlight/languages/bash.dart';
+import 'package:highlight/languages/cpp.dart';
+import 'package:highlight/languages/css.dart';
+import 'package:highlight/languages/dart.dart';
+import 'package:highlight/languages/go.dart';
+import 'package:highlight/languages/java.dart';
+import 'package:highlight/languages/javascript.dart';
+import 'package:highlight/languages/json.dart';
+import 'package:highlight/languages/kotlin.dart';
+import 'package:highlight/languages/markdown.dart';
+import 'package:highlight/languages/plaintext.dart';
+import 'package:highlight/languages/python.dart';
+import 'package:highlight/languages/ruby.dart';
+import 'package:highlight/languages/rust.dart';
+import 'package:highlight/languages/typescript.dart';
+import 'package:highlight/languages/xml.dart';
 
 /// A contiguous slice of the buffer rendered with one token class.
 ///
@@ -215,12 +230,32 @@ class AsyncHighlighter {
 
   static final AsyncHighlighter instance = AsyncHighlighter();
 
-  static const _cacheLimit = 12;
-  // A pathological minified file can produce tens of thousands of one-character
-  // runs; caching those would cost more memory than the re-parse saves.
-  static const _maxCachedRuns = 8000;
+  int _cacheLimit = 6;
+  static const _maxCachedRuns = 6000;
+  static const _maxTotalCachedRuns = 16000;
+  static const _workerIdleTimeout = Duration(seconds: 45);
+
+  static final Map<String, Mode> _coreGrammars = <String, Mode>{
+    'bash': bash,
+    'cpp': cpp,
+    'css': css,
+    'dart': dart,
+    'go': go,
+    'java': java,
+    'javascript': javascript,
+    'json': json,
+    'kotlin': kotlin,
+    'markdown': markdown,
+    'plaintext': plaintext,
+    'python': python,
+    'ruby': ruby,
+    'rust': rust,
+    'typescript': typescript,
+    'xml': xml,
+  };
 
   final _cache = <int, List<HighlightRun>>{};
+  int _cachedRunCount = 0;
   final _inflight = <int, Future<List<HighlightRun>?>>{};
   final _grammarKeys = <Mode, String?>{};
 
@@ -229,24 +264,44 @@ class AsyncHighlighter {
   ReceivePort? _fromWorker;
   StreamSubscription<dynamic>? _subscription;
   Future<void>? _starting;
+  Completer<void>? _startCompleter;
+  Timer? _idleTimer;
   var _sequence = 0;
   var _closed = false;
   final _jobs = <int, Completer<List<HighlightRun>?>>{};
 
-  Future<List<HighlightRun>?> highlight(String text, Mode mode) {
-    if (_closed) return Future.value(null);
-    if (text.isEmpty) return Future.value(const []);
-    final grammar = _grammarKey(mode);
-    if (grammar == null) return Future.value(null);
+  void configureMemoryBudget({int cacheLimit = 6}) {
+    _cacheLimit = cacheLimit < 1 ? 1 : cacheLimit;
+    _evictCacheIfNeeded();
+  }
+
+  void registerGrammar(Mode mode, String key) {
+    _grammarKeys[mode] = key;
+  }
+
+  void _evictCacheIfNeeded() {
+    while ((_cache.length > _cacheLimit || _cachedRunCount > _maxTotalCachedRuns) &&
+        _cache.isNotEmpty) {
+      final oldestKey = _cache.keys.first;
+      final removed = _cache.remove(oldestKey);
+      if (removed != null) _cachedRunCount -= removed.length;
+    }
+  }
+
+  Future<List<HighlightRun>?> highlight(String text, Mode mode) async {
+    if (_closed) return null;
+    if (text.isEmpty) return const [];
+    final grammar = await _grammarKey(mode);
+    if (grammar == null) return null;
     if (grammar == 'plaintext') {
-      return Future.value(text.isEmpty ? const [] : _plainRuns(text.length));
+      return text.isEmpty ? const [] : _plainRuns(text.length);
     }
 
     final key = Object.hash(grammar, text.length, _hash(text));
     final cached = _cache.remove(key);
     if (cached != null) {
       _cache[key] = cached;
-      return Future.value(cached);
+      return cached;
     }
 
     final running = _inflight[key];
@@ -258,10 +313,17 @@ class AsyncHighlighter {
     return future;
   }
 
-  String? _grammarKey(Mode mode) {
+  Future<String?> _grammarKey(Mode mode) async {
     if (_grammarKeys.containsKey(mode)) return _grammarKeys[mode];
+    for (final entry in _coreGrammars.entries) {
+      if (identical(entry.value, mode)) {
+        _grammarKeys[mode] = entry.key;
+        return entry.key;
+      }
+    }
+    await all_langs.loadLibrary();
     String? key;
-    for (final entry in allLanguages.entries) {
+    for (final entry in all_langs.allLanguages.entries) {
       if (identical(entry.value, mode)) {
         key = entry.key;
         break;
@@ -278,6 +340,7 @@ class AsyncHighlighter {
   ) async {
     try {
       await _ensureWorker();
+      _resetIdleTimer();
       final sequence = ++_sequence;
       final completer = Completer<List<HighlightRun>?>();
       _jobs[sequence] = completer;
@@ -286,10 +349,11 @@ class AsyncHighlighter {
       if (_closed) return null;
       if (runs != null && _covers(runs, text.length)) {
         if (runs.length <= _maxCachedRuns) {
+          final old = _cache.remove(cacheKey);
+          if (old != null) _cachedRunCount -= old.length;
           _cache[cacheKey] = runs;
-          while (_cache.length > _cacheLimit) {
-            _cache.remove(_cache.keys.first);
-          }
+          _cachedRunCount += runs.length;
+          _evictCacheIfNeeded();
         }
         return runs;
       }
@@ -300,12 +364,49 @@ class AsyncHighlighter {
     }
   }
 
+  void _resetIdleTimer() {
+    _idleTimer?.cancel();
+    _idleTimer = Timer(_workerIdleTimeout, () {
+      if (_jobs.isEmpty) {
+        unawaited(trimMemory(killWorker: true));
+      }
+    });
+  }
+
+  /// Releases highlight cache and optionally kills the worker isolate without
+  /// permanently shutting down [AsyncHighlighter] (respawns automatically later).
+  Future<void> trimMemory({bool killWorker = true}) async {
+    _idleTimer?.cancel();
+    _idleTimer = null;
+    _cache.clear();
+    _cachedRunCount = 0;
+    if (!killWorker) return;
+    for (final job in _jobs.values) {
+      if (!job.isCompleted) job.complete(null);
+    }
+    _jobs.clear();
+    await _subscription?.cancel();
+    _subscription = null;
+    _fromWorker?.close();
+    _fromWorker = null;
+    _isolate?.kill(priority: Isolate.immediate);
+    _isolate = null;
+    _toWorker = null;
+    _starting = null;
+    final pendingStart = _startCompleter;
+    _startCompleter = null;
+    if (pendingStart != null && !pendingStart.isCompleted) {
+      pendingStart.completeError(StateError('Highlighter worker released'));
+    }
+  }
+
   Future<void> _ensureWorker() {
     if (_toWorker != null) return Future.value();
     final starting = _starting;
     if (starting != null) return starting;
 
     final completer = Completer<void>();
+    _startCompleter = completer;
     _starting = completer.future;
 
     final port = ReceivePort();
@@ -313,6 +414,7 @@ class AsyncHighlighter {
     _subscription = port.listen((message) {
       if (message is SendPort) {
         _toWorker = message;
+        _starting = null;
         if (!completer.isCompleted) completer.complete();
         return;
       }
@@ -339,22 +441,9 @@ class AsyncHighlighter {
     return completer.future;
   }
 
-  /// Stops the worker. Only used by tests; the app keeps one for its lifetime.
   Future<void> close() async {
     _closed = true;
-    for (final job in _jobs.values) {
-      if (!job.isCompleted) job.complete(null);
-    }
-    _jobs.clear();
-    await _subscription?.cancel();
-    _subscription = null;
-    _fromWorker?.close();
-    _fromWorker = null;
-    _isolate?.kill(priority: Isolate.immediate);
-    _isolate = null;
-    _toWorker = null;
-    _starting = null;
-    _cache.clear();
+    await trimMemory(killWorker: true);
   }
 
   static int _hash(String text) {
@@ -371,7 +460,10 @@ void _highlightWorker(SendPort reply) {
   final inbox = ReceivePort();
   reply.send(inbox.sendPort);
 
-  inbox.listen((message) {
+  final workerHighlight = Highlight()..registerLanguages(AsyncHighlighter._coreGrammars);
+  var allLoaded = false;
+
+  inbox.listen((message) async {
     if (message is! List || message.length < 3) return;
     final sequence = message[0] as int;
     final text = message[1] as String;
@@ -379,7 +471,12 @@ void _highlightWorker(SendPort reply) {
 
     List<HighlightRun>? runs;
     try {
-      final result = hl.highlight.parse(text, language: grammar);
+      if (!AsyncHighlighter._coreGrammars.containsKey(grammar) && !allLoaded) {
+        await all_langs.loadLibrary();
+        workerHighlight.registerLanguages(all_langs.allLanguages);
+        allLoaded = true;
+      }
+      final result = workerHighlight.parse(text, language: grammar);
       runs = buildHighlightRuns(result.nodes, text);
     } catch (_) {
       runs = null;

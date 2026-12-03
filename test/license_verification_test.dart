@@ -1,5 +1,21 @@
-import 'package:kriya_code/monetization/license_service.dart';
+import 'dart:convert';
+
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:kriya_code/monetization/device_id_provider.dart';
+import 'package:kriya_code/monetization/license_service.dart';
+import 'package:kriya_code/monetization/license_status_service.dart';
+
+class _SignedPayloadTestVerifier extends LicenseVerifier {
+  @override
+  String? verifySignedPayload(String keyString) {
+    if (!keyString.startsWith('TESTSIGNED.')) return null;
+    final b64 = keyString.substring('TESTSIGNED.'.length);
+    return utf8.decode(base64Url.decode(base64.normalize(b64)));
+  }
+}
 
 void main() {
   group('LicenseVerifier', () {
@@ -75,12 +91,104 @@ void main() {
       );
     });
 
+    test('rejects license expired relative to monotonic minClockEpoch even if system clock is rolled back', () {
+      final res = verifier.validate(
+        unexpiredSemesterKey,
+        currentDeviceId: 'BCODE-VALID001',
+        minClockEpoch: 2600000000,
+      );
+      expect(res.isValid, isFalse);
+      expect(res.errorMessage, contains('expired'));
+    });
+
     test('verifies backward-compatible lifetime pass without expiry', () {
       final res = verifier.validate(lifetimePassKey, currentDeviceId: 'BCODE-LIFETIME');
       expect(res.isValid, isTrue);
       expect(res.deviceId, 'BCODE-LIFETIME');
       expect(res.expiryDate, isNull);
       expect(res.errorMessage, isNull);
+    });
+
+    test('rejects device-locked license when currentDeviceId is empty', () {
+      final res = verifier.validate(deviceBoundKey, currentDeviceId: '');
+      expect(res.isValid, isFalse);
+      expect(res.errorMessage, contains('Unable to verify device identity'));
+    });
+  });
+
+  group('DeviceIdProvider hardening', () {
+    test('generates persistent random fallback ID instead of KRIYA-DEV-LOCAL outside tests',
+        () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      FlutterSecureStorage.setMockInitialValues({});
+      DeviceIdProvider.setMockDeviceId(null);
+
+      final first = await DeviceIdProvider.getDeviceId(isTestEnv: false);
+      expect(first, isNot('KRIYA-DEV-LOCAL'));
+      expect(first, matches(RegExp(r'^KRIYA-[0-9A-F]{8}$')));
+
+      DeviceIdProvider.setMockDeviceId(null);
+      final second = await DeviceIdProvider.getDeviceId(isTestEnv: false);
+      expect(second, first);
+      DeviceIdProvider.setMockDeviceId(null);
+    });
+  });
+
+  group('LicenseStatusService revocation checks', () {
+    test('returns true only when server returns valid signed revoked=true response',
+        () async {
+      final nowEpoch = DateTime.now().toUtc().millisecondsSinceEpoch ~/ 1000;
+      final payloadB64 = base64Url
+          .encode(utf8.encode('status:KRIYA-ABCD1234:1:$nowEpoch'))
+          .replaceAll('=', '');
+      final service = LicenseStatusService(
+        verifier: _SignedPayloadTestVerifier(),
+        client: MockClient(
+          (_) async => http.Response(
+            jsonEncode({
+              'device_id': 'KRIYA-ABCD1234',
+              'revoked': true,
+              'ts': nowEpoch,
+              'signature': 'TESTSIGNED.$payloadB64',
+            }),
+            200,
+          ),
+        ),
+      );
+
+      expect(await service.checkRevoked('KRIYA-ABCD1234'), isTrue);
+    });
+
+    test('fails open (null) on offline errors, 5xx responses, or unsigned replies',
+        () async {
+      final nowEpoch = DateTime.now().toUtc().millisecondsSinceEpoch ~/ 1000;
+      final unsignedService = LicenseStatusService(
+        verifier: _SignedPayloadTestVerifier(),
+        client: MockClient(
+          (_) async => http.Response(
+            jsonEncode({
+              'device_id': 'KRIYA-ABCD1234',
+              'revoked': true,
+              'ts': nowEpoch,
+              'signature': 'INVALID.FORGERY',
+            }),
+            200,
+          ),
+        ),
+      );
+      expect(await unsignedService.checkRevoked('KRIYA-ABCD1234'), isNull);
+
+      final offlineService = LicenseStatusService(
+        verifier: _SignedPayloadTestVerifier(),
+        client: MockClient((_) async => throw Exception('No network')),
+      );
+      expect(await offlineService.checkRevoked('KRIYA-ABCD1234'), isNull);
+
+      final sleepService = LicenseStatusService(
+        verifier: _SignedPayloadTestVerifier(),
+        client: MockClient((_) async => http.Response('Service waking', 503)),
+      );
+      expect(await sleepService.checkRevoked('KRIYA-ABCD1234'), isNull);
     });
   });
 }

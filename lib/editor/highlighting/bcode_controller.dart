@@ -127,6 +127,10 @@ class BCodeController extends CodeController {
   List<HighlightRun>? get highlightRuns =>
       _runsVersion == _textVersion ? _runs : null;
 
+  /// Monotonically increases only when the document text changes (never on
+  /// selection changes or async highlight completions).
+  int get textVersion => _textVersion;
+
   /// Cancels the debounce and tokenises now. Tests use this to await colours;
   /// production relies on the timer.
   @visibleForTesting

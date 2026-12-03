@@ -1,23 +1,29 @@
 import 'autocomplete_item.dart';
 
 class SymbolIndexer {
+  static const int maxIndexedChars = 64 * 1024;
+  static const int maxGenericSymbols = 400;
+
   static List<AutocompleteItem> index(String text, String? languageId) {
+    final sample = text.length > maxIndexedChars
+        ? text.substring(0, maxIndexedChars)
+        : text;
     final items = <AutocompleteItem>{};
     switch (languageId) {
       case 'python':
-        items.addAll(_extractPython(text));
+        items.addAll(_extractPython(sample));
       case 'javascript':
       case 'typescript':
-        items.addAll(_extractJs(text));
+        items.addAll(_extractJs(sample));
       case 'java':
-        items.addAll(_extractJava(text));
+        items.addAll(_extractJava(sample));
       case 'c':
       case 'cpp':
-        items.addAll(_extractC(text));
+        items.addAll(_extractC(sample));
       case 'dart':
-        items.addAll(_extractDart(text));
+        items.addAll(_extractDart(sample));
       default:
-        items.addAll(_extractGeneric(text));
+        items.addAll(_extractGeneric(sample));
     }
     return items.toList();
   }
@@ -214,6 +220,7 @@ class SymbolIndexer {
           kind: AutocompleteKind.variable,
           detail: 'word',
         ));
+        if (seen.length >= maxGenericSymbols) break;
       }
     }
     return items;

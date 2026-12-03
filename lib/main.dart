@@ -5,7 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_app/flutter_secure_app.dart';
-import 'package:git2dart/git2dart.dart' as git;
+import 'package:http/http.dart' as http;
 
 import 'package:path_provider/path_provider.dart';
 import 'package:provider/provider.dart';
@@ -17,25 +17,30 @@ import 'core/crash_reporter.dart';
 import 'core/di.dart';
 import 'core/pinned_http.dart';
 import 'core/security/app_integrity.dart';
+import 'core/security/obfuscated_strings.dart';
+import 'editor/draft_journal.dart';
+import 'editor/highlighting/async_highlighter.dart';
 import 'editor/highlighting/highlight_engine.dart';
-import 'editor/snippets.dart';
 import 'editor/highlighting/highlight_service.dart';
-import 'editor/highlighting/packs/bash_pack.dart';
-import 'editor/highlighting/packs/css_pack.dart';
-import 'editor/highlighting/packs/c_pack.dart';
-import 'editor/highlighting/packs/cpp_pack.dart';
-import 'editor/highlighting/packs/go_pack.dart';
-import 'editor/highlighting/packs/html_pack.dart';
-import 'editor/highlighting/packs/java_pack.dart';
-import 'editor/highlighting/packs/javascript_pack.dart';
-import 'editor/highlighting/packs/json_pack.dart';
-import 'editor/highlighting/packs/kotlin_pack.dart';
-import 'editor/highlighting/packs/markdown_pack.dart';
-import 'editor/highlighting/packs/python_pack.dart';
-import 'editor/highlighting/packs/ruby_pack.dart';
-import 'editor/highlighting/packs/rust_pack.dart';
-import 'editor/highlighting/packs/typescript_pack.dart';
+import 'editor/highlighting/packs/bash_pack.dart' deferred as bash_pack;
+import 'editor/highlighting/packs/css_pack.dart' deferred as css_pack;
+import 'editor/highlighting/packs/c_pack.dart' deferred as c_pack;
+import 'editor/highlighting/packs/cpp_pack.dart' deferred as cpp_pack;
+import 'editor/highlighting/packs/go_pack.dart' deferred as go_pack;
+import 'editor/highlighting/packs/html_pack.dart' deferred as html_pack;
+import 'editor/highlighting/packs/java_pack.dart' deferred as java_pack;
+import 'editor/highlighting/packs/javascript_pack.dart'
+    deferred as javascript_pack;
+import 'editor/highlighting/packs/json_pack.dart' deferred as json_pack;
+import 'editor/highlighting/packs/kotlin_pack.dart' deferred as kotlin_pack;
+import 'editor/highlighting/packs/markdown_pack.dart' deferred as markdown_pack;
+import 'editor/highlighting/packs/python_pack.dart' deferred as python_pack;
+import 'editor/highlighting/packs/ruby_pack.dart' deferred as ruby_pack;
+import 'editor/highlighting/packs/rust_pack.dart' deferred as rust_pack;
+import 'editor/highlighting/packs/typescript_pack.dart'
+    deferred as typescript_pack;
 import 'editor/tab_manager.dart';
+import 'terminal/terminal_widget.dart';
 import 'execution/local/local_runner.dart';
 import 'execution/runtime_download_service.dart';
 import 'execution/runner_service.dart';
@@ -45,6 +50,7 @@ import 'github/auth/token_store.dart';
 import 'github/git_service.dart';
 import 'monetization/ad_service.dart';
 import 'monetization/entitlement_service.dart';
+import 'monetization/license_status_service.dart';
 import 'plugins/builtin/builtin_extensions.dart';
 import 'plugins/host/extension_install_store.dart';
 import 'plugins/host/extension_registry.dart';
@@ -257,40 +263,6 @@ Future<void> _initRasp() async {
       if (kDebugMode) debugPrint('SecureApp exception: $error\n$stack');
     },
   );
-
-  await _recordRepackaging();
-}
-
-/// Compares the installed APK's signing certificate with the one compiled into
-/// this build, and records a mismatch.
-///
-/// A repackaged build has to be re-signed, so its certificate differs from ours.
-/// This is the only check here that catches a patched APK *before* the user is
-/// asked to sign in with their GitHub token.
-///
-/// Trusted and unconfigured builds stay quiet: a crash report a user emails is
-/// for failures, and `--dart-define=BCODE_CERT_SHA256` is absent from debug and
-/// local builds by design. A mismatch is written to the crash log, where the
-/// in-app bug report picks it up, and is deliberately not enforced — refusing to
-/// run would brick the editor for a legitimate user on a re-signed build, which
-/// is a worse outcome than a cracked copy staying alive.
-Future<void> _recordRepackaging() async {
-  if (!AppIntegrity.isEnforceable) return;
-  final IntegrityReport report;
-  try {
-    report = await AppIntegrity.check();
-  } catch (error) {
-    if (kDebugMode) debugPrint('Repackaging check unavailable: $error');
-    return;
-  }
-  if (kDebugMode) debugPrint('Repackaging check: ${report.verdict.name}');
-  if (!report.isRepackaged) return;
-  CrashReporter.recordZoneError(
-    'App integrity: this build is signed by ${report.signers.join(', ')}, '
-    'which this release does not expect. ${report.reason ?? ''}',
-    StackTrace.current,
-  );
-  runApp(RepackagedApp(report: report));
 }
 
 Future<bool> _initCrashReporter() async {
@@ -317,10 +289,12 @@ class RootWidget extends StatelessWidget {
   }
 }
 
-Future<String> _resolveWorkspaceRoot(WorkspaceService workspace) async {
-  final docsDir = await getApplicationDocumentsDirectory();
+Future<String> _resolveWorkspaceRoot(
+  WorkspaceService workspace,
+  Directory docsDir,
+) async {
   final privatePath = '${docsDir.path}/projects';
-  Directory(privatePath).createSync(recursive: true);
+  await Directory(privatePath).create(recursive: true);
   final location = await workspace.resolve(privatePath);
   if (location.needsAllFilesAccess) {
     debugPrint('Shared workspace requested but not granted; using app-private.');
@@ -346,12 +320,33 @@ Future<void> _prepareLanguagePacks() async {
   }
 }
 
+Future<({int totalRamMb, bool isLowRam})> _queryDeviceMemory() async {
+  try {
+    final channel = MethodChannel(SecurityStrings.integrityChannel);
+    final map = await channel
+        .invokeMapMethod<Object?, Object?>(SecurityStrings.methodDeviceMemory)
+        .timeout(const Duration(seconds: 2));
+    if (map != null) {
+      final totalRamMb = (map['totalRamMb'] as num?)?.toInt() ?? 0;
+      final isLowRam = map['isLowRam'] == true;
+      return (totalRamMb: totalRamMb, isLowRam: isLowRam);
+    }
+  } catch (_) {}
+  return (totalRamMb: 0, isLowRam: false);
+}
+
 Future<void> _bootstrap() async {
-  final prefs = await SharedPreferences.getInstance();
+  final (prefs, docsDir, docsSupportDir, mem) = await (
+    SharedPreferences.getInstance(),
+    getApplicationDocumentsDirectory(),
+    getApplicationSupportDirectory(),
+    _queryDeviceMemory(),
+  ).wait;
+
   final workspaceService = WorkspaceService(prefs);
   sl.registerSingleton<WorkspaceService>(workspaceService);
-  final rootPath = await _resolveWorkspaceRoot(workspaceService);
-  Directory(rootPath).createSync(recursive: true);
+  final rootPath = await _resolveWorkspaceRoot(workspaceService, docsDir);
+  await Directory(rootPath).create(recursive: true);
   sl.registerSingleton(FsRoot(rootPath));
   final fsService = FsService(rootPath);
   sl.registerSingleton<FsService>(fsService);
@@ -367,42 +362,29 @@ Future<void> _bootstrap() async {
   sl.registerSingleton<ExplorerPrefs>(ExplorerPrefs(prefs));
   sl.registerSingleton<ExtensionInstallStore>(ExtensionInstallStore(prefs));
 
-  final docsSupportDir = await getApplicationSupportDirectory();
-  final extensionInstaller = ExtensionInstaller(
-    rootDir: '${docsSupportDir.path}/extensions',
+  sl.registerLazy<ExtensionInstaller>(
+    () => ExtensionInstaller(rootDir: '${docsSupportDir.path}/extensions'),
   );
-  sl.registerSingleton<ExtensionInstaller>(extensionInstaller);
-  sl.registerSingleton<ExtensionSourceService>(
-    ExtensionSourceService(prefs: prefs),
+  sl.registerLazy<ExtensionSourceService>(
+    () => ExtensionSourceService(prefs: prefs),
   );
-  try {
-    await sl<ExtensionSourceService>().seedDefaults();
-  } catch (e) {
-    debugPrint('Extension sources: could not seed defaults: $e');
-  }
   final localRunner = LocalRunner();
   sl.registerSingleton<LocalRunner>(localRunner);
   // Native executables arrive over this channel, so it pins TLS exactly like
   // the GitHub traffic. A runtime .deb can far exceed the default body cap.
-  final runtimeDownloads = RuntimeDownloadService(
-    client: PinnedHttpClient.create(maxBytes: 512 * 1024 * 1024),
-    prefs: prefs,
-    extractor: localRunner.extractRuntime,
-    runtimesRootResolver: () async =>
-        await localRunner.runtimeRoot() ??
-        '${docsSupportDir.path}/runtimes',
+  sl.registerLazy<RuntimeDownloadService>(
+    () => RuntimeDownloadService(
+      client: PinnedHttpClient.create(maxBytes: 512 * 1024 * 1024),
+      prefs: prefs,
+      extractor: localRunner.extractRuntime,
+      runtimesRootResolver: () async =>
+          await localRunner.runtimeRoot() ??
+          '${docsSupportDir.path}/runtimes',
+    ),
   );
-  sl.registerSingleton<RuntimeDownloadService>(runtimeDownloads);
   unawaited(_prepareLanguagePacks());
-  // Snippets live in the package as asset files. Without this call the nine files
-  // under assets/snippets/ were never read and only the handful of hard-coded
-  // snippets were offered.
-  unawaited(SnippetService.loadAssets().catchError((Object e) {
-    debugPrint('Snippet loading failed: $e');
-  }));
 
   sl.registerSingleton<TokenStore>(TokenStore());
-
 
   final clientId = AppConstants.githubClientId.isEmpty
       // Debug builds start without a real OAuth app so that a plain
@@ -417,17 +399,18 @@ Future<void> _bootstrap() async {
           : AppConstants.unconfiguredClientId)
       : AppConstants.githubClientId;
 
-  // Both the OAuth exchange and the API share one pinned client. The token is
-  // minted by the exchange, so leaving it unpinned meant the most valuable
-  // request in the app was the only one without integrity protection.
-  final githubHttp = PinnedHttpClient.create();
-  sl.registerSingleton<DeviceFlowAuth>(
-    DeviceFlowAuth(clientId: clientId, client: githubHttp),
+  // Both the OAuth exchange and the API share one pinned client, created lazily.
+  http.Client? sharedGithubHttp;
+  http.Client getGithubHttp() => sharedGithubHttp ??= PinnedHttpClient.create();
+  sl.registerLazy<DeviceFlowAuth>(
+    () => DeviceFlowAuth(clientId: clientId, client: getGithubHttp()),
   );
-  sl.registerSingleton<GitHubApiClient>(GitHubApiClient(client: githubHttp));
+  sl.registerLazy<GitHubApiClient>(
+    () => GitHubApiClient(client: getGithubHttp()),
+  );
 
-  sl.registerSingleton<GitService>(GitService());
-  sl.registerSingleton<GitIdentityProvider>(GitIdentityProvider());
+  sl.registerLazy<GitService>(() => GitService());
+  sl.registerLazy<GitIdentityProvider>(() => GitIdentityProvider());
   sl.registerSingleton<RunnerService>(
     RunnerService(local: localRunner),
   );
@@ -437,21 +420,66 @@ Future<void> _bootstrap() async {
   sl.registerSingleton<LanguageRegistry>(registry.languageRegistry);
 
   final engine = HighlightEngine()
-    ..register(PythonPack())
-    ..register(JavaPack())
-    ..register(CPack())
-    ..register(CppPack())
-    ..register(JavascriptPack())
-    ..register(TypeScriptPack())
-    ..register(HtmlPack())
-    ..register(CssPack())
-    ..register(JsonPack())
-    ..register(MarkdownPack())
-    ..register(RubyPack())
-    ..register(GoPack())
-    ..register(RustPack())
-    ..register(KotlinPack())
-    ..register(BashPack());
+    ..registerDeferred('python', () async {
+      await python_pack.loadLibrary();
+      return python_pack.PythonPack();
+    }, fileExtensions: const ['py', 'pyw'])
+    ..registerDeferred('java', () async {
+      await java_pack.loadLibrary();
+      return java_pack.JavaPack();
+    }, fileExtensions: const ['java'])
+    ..registerDeferred('c', () async {
+      await c_pack.loadLibrary();
+      return c_pack.CPack();
+    }, fileExtensions: const ['c', 'h'])
+    ..registerDeferred('cpp', () async {
+      await cpp_pack.loadLibrary();
+      return cpp_pack.CppPack();
+    }, fileExtensions: const ['cpp', 'cc', 'cxx', 'hpp', 'hh'])
+    ..registerDeferred('javascript', () async {
+      await javascript_pack.loadLibrary();
+      return javascript_pack.JavascriptPack();
+    }, fileExtensions: const ['js', 'mjs', 'cjs'])
+    ..registerDeferred('typescript', () async {
+      await typescript_pack.loadLibrary();
+      return typescript_pack.TypeScriptPack();
+    }, fileExtensions: const ['ts', 'tsx'])
+    ..registerDeferred('html', () async {
+      await html_pack.loadLibrary();
+      return html_pack.HtmlPack();
+    }, fileExtensions: const ['html', 'htm'])
+    ..registerDeferred('css', () async {
+      await css_pack.loadLibrary();
+      return css_pack.CssPack();
+    }, fileExtensions: const ['css'])
+    ..registerDeferred('json', () async {
+      await json_pack.loadLibrary();
+      return json_pack.JsonPack();
+    }, fileExtensions: const ['json'])
+    ..registerDeferred('markdown', () async {
+      await markdown_pack.loadLibrary();
+      return markdown_pack.MarkdownPack();
+    }, fileExtensions: const ['md', 'mkdown', 'mkd'])
+    ..registerDeferred('ruby', () async {
+      await ruby_pack.loadLibrary();
+      return ruby_pack.RubyPack();
+    }, fileExtensions: const ['rb', 'rake', 'gemspec'])
+    ..registerDeferred('go', () async {
+      await go_pack.loadLibrary();
+      return go_pack.GoPack();
+    }, fileExtensions: const ['go'])
+    ..registerDeferred('rust', () async {
+      await rust_pack.loadLibrary();
+      return rust_pack.RustPack();
+    }, fileExtensions: const ['rs'])
+    ..registerDeferred('kotlin', () async {
+      await kotlin_pack.loadLibrary();
+      return kotlin_pack.KotlinPack();
+    }, fileExtensions: const ['kt', 'kts'])
+    ..registerDeferred('bash', () async {
+      await bash_pack.loadLibrary();
+      return bash_pack.BashPack();
+    }, fileExtensions: const ['sh', 'bash', 'zsh']);
   final extensionLoader = ExtensionLoader(engine: engine);
   sl.registerSingleton<ExtensionLoader>(extensionLoader);
   sl.registerSingleton<HighlightEngine>(engine);
@@ -459,41 +487,50 @@ Future<void> _bootstrap() async {
   sl.registerSingleton<HighlightService>(
     HighlightService(registry: registry.languageRegistry, engine: engine),
   );
-  sl.registerSingleton<TabManager>(
-    TabManager(
-      fs: sl<FsService>(),
-      highlight: sl<HighlightService>(),
-      engine: engine,
-    ),
+  final tabManager = TabManager(
+    fs: sl<FsService>(),
+    highlight: sl<HighlightService>(),
+    engine: engine,
+    draftJournal: DraftJournal('${docsSupportDir.path}/drafts'),
   );
+  final isLowRamDevice =
+      mem.isLowRam || (mem.totalRamMb > 0 && mem.totalRamMb <= 2048);
+  if (isLowRamDevice) {
+    tabManager.configureMemoryBudget(
+      maxLoadedTabs: 2,
+      maxEditableBytes: 2 * 1024 * 1024,
+    );
+    AsyncHighlighter.instance.configureMemoryBudget(cacheLimit: 3);
+    TerminalWidget.configureMaxLines(2000);
+  } else {
+    TerminalWidget.configureMaxLines(5000);
+  }
+  sl.registerSingleton<TabManager>(tabManager);
   sl<TabManager>().attachSettings(settingsStore);
 
+  sl.registerLazy<LicenseStatusService>(() => LicenseStatusService());
   final entitlementService = LocalEntitlementService(prefs);
   await entitlementService.restore();
   sl.registerSingleton<EntitlementService>(entitlementService);
 
-  sl.registerSingleton<AiService>(AiService(prefs: prefs));
-
-  final adService = AdMobAdService();
-  sl.registerSingleton<AdService>(adService);
-  unawaited(adService.initialize());
-  sl.registerSingleton<ServerMonitor>(ServerMonitor(prefs));
+  sl.registerLazy<AiService>(() => AiService(prefs: prefs));
+  sl.registerLazy<AdService>(() => AdMobAdService());
+  sl.registerLazy<ServerMonitor>(() => ServerMonitor(prefs));
 }
 
 /// Startup work the first frame does not need.
 ///
-/// `git.PlatformSpecific.initialize()` dlopens the bundled libgit2, and the
-/// installed-extension scan walks the extensions directory and parses every
-/// manifest. Neither is on the path to drawing the editor, so they run after
-/// it instead of before `runApp`.
+/// The installed-extension scan walks the extensions directory and parses every
+/// manifest. It is not on the path to drawing the editor, so it runs after
+/// the first frame instead of before `runApp`.
 ///
 /// The language registry is deliberately not rebuilt here: consumers captured
 /// it at construction, so `loadAll` fills the instance they already hold.
 Future<void> _finishBootstrap() async {
   try {
-    await git.PlatformSpecific.initialize();
-  } catch (error) {
-    if (kDebugMode) debugPrint('git2dart init failed: $error');
+    await sl<ExtensionSourceService>().seedDefaults();
+  } catch (e) {
+    debugPrint('Extension sources: could not seed defaults: $e');
   }
 
   try {

@@ -129,6 +129,8 @@ class StateStore:
             "blocked_users": [],
             "rejections": {},
             "used_utrs": [],
+            "issued_licenses": {},
+            "revoked_devices": [],
         }
 
         if self._backend == "postgres":
@@ -242,7 +244,60 @@ class BotHttpHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(b"Kriya Code Pro Telegram Bot is online and healthy!\n")
 
+    def _write_json(self, status_code: int, payload: dict):
+        body = json.dumps(payload).encode("utf-8")
+        self.send_response(status_code)
+        self.send_header("Content-type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _handle_license_status(self):
+        bot = getattr(self.server, "bot", None)
+        if not bot:
+            self._write_json(503, {"error": "Bot unavailable"})
+            return
+
+        try:
+            content_length = int(self.headers.get("Content-Length", 0))
+        except (TypeError, ValueError):
+            content_length = 0
+        if content_length <= 0 or content_length > 4096:
+            self._write_json(400, {"error": "Invalid payload size"})
+            return
+
+        try:
+            req = json.loads(self.rfile.read(content_length).decode("utf-8"))
+        except Exception:
+            self._write_json(400, {"error": "Invalid JSON"})
+            return
+
+        raw_id = str(req.get("device_id", "")).strip().upper().replace("_", "-")
+        if not DEVICE_REGEX.fullmatch(raw_id):
+            self._write_json(400, {"error": "Invalid device_id"})
+            return
+
+        with bot._lock:
+            revoked = raw_id in bot.state.get("revoked_devices", [])
+            priv_key = bot.priv_key
+
+        ts = int(time.time())
+        status_flag = 1 if revoked else 0
+        signature = sign_license(priv_key, f"status:{raw_id}:{status_flag}:{ts}") if priv_key else ""
+        self._write_json(
+            200,
+            {
+                "device_id": raw_id,
+                "revoked": revoked,
+                "ts": ts,
+                "signature": signature,
+            },
+        )
+
     def do_POST(self):
+        if self.path == "/api/license/status":
+            self._handle_license_status()
+            return
         if self.path != "/webhook":
             self.send_response(404)
             self.end_headers()
@@ -517,6 +572,36 @@ class TelegramBot:
                 self.send_message(chat_id, "Usage: `/unblock <user_id>`")
             return
 
+        # Admin license revocation commands: /revoke <device_id>, /unrevoke <device_id>
+        if text.startswith("/revoke") or text.startswith("/unrevoke"):
+            if self.state.get("admin_id") != chat_id:
+                self.send_message(chat_id, "⛔ Not authorised.")
+                return
+            parts = text.split(maxsplit=1)
+            if len(parts) != 2:
+                self.send_message(chat_id, "Usage: `/revoke <DEVICE-ID>` or `/unrevoke <DEVICE-ID>`")
+                return
+            target = parts[1].strip().upper().replace("_", "-")
+            if not DEVICE_REGEX.fullmatch(target):
+                self.send_message(chat_id, "❌ Invalid device ID format.")
+                return
+            with self._lock:
+                revoked = self.state.setdefault("revoked_devices", [])
+                if text.startswith("/revoke"):
+                    if target not in revoked:
+                        revoked.append(target)
+                    save_state(self.state)
+                    self.send_message(
+                        chat_id,
+                        f"🚫 Device `{target}` revoked. Online status checks will deactivate Pro.",
+                    )
+                else:
+                    if target in revoked:
+                        revoked.remove(target)
+                    save_state(self.state)
+                    self.send_message(chat_id, f"✅ Device `{target}` restored.")
+            return
+
         # 1. Admin setup command: /setadmin
         if text.startswith("/setadmin"):
             # Only the operator configured through ADMIN_CHAT_ID may claim
@@ -762,6 +847,12 @@ class TelegramBot:
             utr = req.get("utr", "")
             if utr and utr not in self.state.setdefault("used_utrs", []):
                 self.state["used_utrs"].append(utr)
+            self.state.setdefault("issued_licenses", {})[device_id] = {
+                "issued_at": int(time.time()),
+                "expires_at": expiry_epoch,
+                "user": buyer_user,
+                "utr": utr,
+            }
             self.state.get("rejections", {}).pop(str(buyer_chat_id), None)
             save_state(self.state)
 

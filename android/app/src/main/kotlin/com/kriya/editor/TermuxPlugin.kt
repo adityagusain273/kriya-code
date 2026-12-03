@@ -73,6 +73,12 @@ object TermuxPlugin {
         activityContext = activity
     }
 
+    fun detachActivity(activity: android.app.Activity) {
+        if (activityContext === activity) {
+            activityContext = null
+        }
+    }
+
     fun onRequestPermissionsResult(grantResults: IntArray) {
         permissionGrantedForUi = grantResults.isNotEmpty() &&
             grantResults[0] == android.content.pm.PackageManager.PERMISSION_GRANTED

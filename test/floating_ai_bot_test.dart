@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kriya_code/ai/ai_service.dart';
 import 'package:kriya_code/ai/ui/floating_ai_bot.dart';
@@ -14,6 +15,7 @@ void main() {
 
   setUp(() async {
     sl.reset();
+    FlutterSecureStorage.setMockInitialValues({});
     SharedPreferences.setMockInitialValues({});
     prefs = await SharedPreferences.getInstance();
     aiService = AiService(prefs: prefs);

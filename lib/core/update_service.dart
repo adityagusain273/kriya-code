@@ -20,7 +20,7 @@ class UpdateInfo {
 
 class UpdateService {
   static const String latestReleaseEndpoint =
-      'https://api.github.com/repos/advaiti/b_code/releases/latest';
+      'https://api.github.com/repos/adityagusain273/kriya-code/releases/latest';
 
   final http.Client? _client;
 
@@ -90,7 +90,7 @@ class UpdateService {
         Uri.parse(latestReleaseEndpoint),
         headers: {
           'Accept': 'application/vnd.github.v3+json',
-          'User-Agent': 'BCode-Editor',
+          'User-Agent': 'Kriya-Editor',
         },
       );
 
@@ -101,7 +101,7 @@ class UpdateService {
       final data = jsonDecode(response.body) as Map<String, dynamic>;
       final tagName = (data['tag_name'] as String?)?.trim() ?? '';
       final releaseUrl = (data['html_url'] as String?)?.trim() ??
-          'https://github.com/advaiti/b_code/releases/latest';
+          'https://github.com/adityagusain273/kriya-code/releases/latest';
 
       if (tagName.isEmpty) {
         return null;
