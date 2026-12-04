@@ -1,0 +1,146 @@
+{
+  "version": 1,
+  "kriya_app": {
+    "name": "Kriya Code",
+    "platform": "Android mobile IDE & code editor",
+    "execution_runtimes": [
+      "CPython 3.14 (.py)",
+      "Clang 18 (.c, .cpp)",
+      "OpenJDK 17 (.java)",
+      "Node.js 20 (.js, .ts)",
+      "Bash 5.2 (.sh) with git, curl, wget, grep, sed, gawk",
+      "Built-in Live Server for HTML/CSS/JS web preview"
+    ],
+    "editor_features": [
+      "1-tap Apply to Editor (replaces active file with the code block)",
+      "1-tap Insert at Cursor",
+      "Multi-tab editor with LSP diagnostics & symbol indexing",
+      "Git/GitHub clone, commit, push, and pull",
+      "Project templates & language snippets"
+    ]
+  },
+  "reasoning_frameworks": {
+    "debugging": {
+      "triggers": ["error", "bug", "fix", "crash", "fail", "exception", "segfault", "undefined", "null", "nan", "wrong", "broken", "traceback", "compile", "syntax"],
+      "guidance": "1) Pinpoint exact root cause (line/symbol/type/state). 2) Check boundary conditions (null, empty, off-by-one, uninitialized memory, async race). 3) Output complete corrected code so 1-tap Apply fixes it immediately."
+    },
+    "algorithm": {
+      "triggers": ["optimize", "faster", "complexity", "big o", "algorithm", "sort", "search", "dp", "dynamic programming", "graph", "tree", "recursion", "leetcode", "dsa", "time limit", "tle", "memory"],
+      "guidance": "1) State optimal approach and time/space complexity in 1-2 lines. 2) Handle constraints, integer overflow, and empty/single-element edge cases. 3) Write clean, modular, standard-library-first code."
+    },
+    "architecture": {
+      "triggers": ["design", "refactor", "structure", "pattern", "clean", "split", "module", "api", "class", "interface", "database", "schema", "project"],
+      "guidance": "1) Propose minimal, cohesive separation of concerns matching existing project files. 2) Avoid over-engineering or unnecessary abstractions. 3) Keep interfaces clear and testable."
+    },
+    "polyglot": {
+      "triggers": ["convert", "translate", "rewrite in", "how to in", "write in", "example in", "from", "to"],
+      "guidance": "Use idiomatic constructs of the target language rather than literal line-by-line translation. Respect target language memory model, error handling, and naming conventions."
+    }
+  },
+  "languages": {
+    "c": {
+      "name": "C",
+      "runtime": "Clang 18 (Android Termux)",
+      "keywords": ["c", "clang", "gcc", "malloc", "pointer", "struct", "stdio", "segfault"],
+      "idioms": "Use <stdbool.h>, <stdint.h> for fixed-width types, size_t for sizes/indices, const correctness, and explicit return-code error checking.",
+      "pitfalls": "Check malloc/calloc for NULL and free() every allocation; null-terminate strings (+1 byte); avoid gets() (use fgets); beware uninitialized local variables and signed integer overflow.",
+      "debug_hints": "SIGSEGV usually means NULL/dangling pointer or out-of-bounds array/string access; implicit declaration means missing #include header."
+    },
+    "cpp": {
+      "name": "C++",
+      "runtime": "Clang 18 with libc++ (C++17/20)",
+      "keywords": ["cpp", "c++", "vector", "iostream", "stl", "template", "class", "unique_ptr"],
+      "idioms": "Prefer std::vector, std::string, std::array, smart pointers (unique_ptr/shared_ptr), range-based for loops, auto, and RAII over raw new/delete.",
+      "pitfalls": "Pass large containers by const&; avoid returning references to locals; watch iterator invalidation on push_back/erase; use '\\n' instead of std::endl in tight loops for speed.",
+      "debug_hints": "Linker undefined reference means missing function body or library flag; template errors usually stem from mismatched iterator/const types."
+    },
+    "python": {
+      "name": "Python",
+      "runtime": "CPython 3.14 (Android Termux)",
+      "keywords": ["python", "py", "pip", "dict", "list", "async", "pandas", "flask", "fastapi"],
+      "idioms": "Use type hints, f-strings, list/dict comprehensions, context managers (with open(...)), pathlib.Path, dataclasses, and enumerate/zip.",
+      "pitfalls": "Never use mutable default args (def f(x=[]): -> use None); avoid bare except:; use 'is None' not '== None'; handle FileNotFoundError/ValueError cleanly; watch integer division / vs //.",
+      "debug_hints": "IndentationError means mixed tabs/spaces; ModuleNotFoundError means package not installed via pip in Termux; UnboundLocalError means assigning a global inside a function without 'global'."
+    },
+    "java": {
+      "name": "Java",
+      "runtime": "OpenJDK 17 (Android Termux)",
+      "keywords": ["java", "jdk", "class", "arraylist", "hashmap", "stream", "spring"],
+      "idioms": "Use Java 17 features (records, switch expressions, var for locals, List.of/Map.of), try-with-resources for AutoCloseable, and StringBuilder in loops.",
+      "pitfalls": "Compare Strings/objects with .equals() not ==; guard against NullPointerException; Scanner.nextInt() leaves trailing newline before nextLine(); public class name must match filename.",
+      "debug_hints": "ClassNotFoundException/Main class not found usually means package declaration mismatch or filename != public class name."
+    },
+    "javascript": {
+      "name": "JavaScript",
+      "runtime": "Node.js 20 / Browser (Live Server)",
+      "keywords": ["javascript", "js", "node", "nodejs", "dom", "fetch", "promise", "async", "express"],
+      "idioms": "Use const/let (never var), arrow functions, destructuring, optional chaining (?.), nullish coalescing (??), and async/await with try/catch.",
+      "pitfalls": "Use === instead of ==; remember Array.sort() sorts lexicographically without a comparator; await async calls; handle fetch (!res.ok) errors; avoid mutating state directly.",
+      "debug_hints": "Cannot read properties of undefined means missing null check or async timing; CORS/fetch issues in browser often require serving via Kriya Live Server instead of file://."
+    },
+    "typescript": {
+      "name": "TypeScript",
+      "runtime": "Node.js 20 / TS tooling",
+      "keywords": ["typescript", "ts", "interface", "type", "generic", "enum", "tsconfig"],
+      "idioms": "Prefer strict types, union types over enums, type narrowing with guards, unknown over any, and explicit return types on public functions.",
+      "pitfalls": "Avoid 'any' and unsafe 'as' casts; handle 'undefined' from index/Map lookups; keep async return types as Promise<T>.",
+      "debug_hints": "TS2322/TS2345 indicate type mismatch; TS2532 means value is possibly undefined."
+    },
+    "html": {
+      "name": "HTML5",
+      "runtime": "Kriya Live Server / WebView",
+      "keywords": ["html", "html5", "dom", "form", "semantic", "canvas", "svg"],
+      "idioms": "Use semantic tags (<main>, <header>, <nav>, <section>, <article>), viewport meta tag for mobile responsiveness, accessible labels (<label for=...>, alt on img), and defer on scripts.",
+      "pitfalls": "Always include <!DOCTYPE html> and <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">; avoid inline event handlers when clean JS listeners work.",
+      "debug_hints": "Relative asset paths must match workspace folder structure when served by Live Server."
+    },
+    "css": {
+      "name": "CSS3",
+      "runtime": "Browser / Live Server",
+      "keywords": ["css", "flexbox", "grid", "responsive", "media", "animation", "tailwind"],
+      "idioms": "Use CSS custom properties (--var), Flexbox and CSS Grid for layouts, mobile-first media queries, clamp() for fluid typography, and box-sizing: border-box.",
+      "pitfalls": "Avoid fixed pixel widths that overflow mobile screens; use min-height: 100dvh instead of 100vh on mobile; watch z-index stacking contexts.",
+      "debug_hints": "Overflow on mobile is usually caused by fixed width elements or missing flex-wrap / min-width: 0 on flex/grid children."
+    },
+    "dart": {
+      "name": "Dart / Flutter",
+      "runtime": "Dart 3 / Flutter",
+      "keywords": ["dart", "flutter", "widget", "state", "future", "stream", "provider", "bloc"],
+      "idioms": "Use sound null safety, const constructors, final fields, pattern matching / switch expressions, async/await, and dispose controllers in StatefulWidget.",
+      "pitfalls": "Check 'mounted' before using context or setState after await; avoid unbounded height inside Column/ListView (use Expanded or shrinkWrap); never block UI isolate with heavy sync IO.",
+      "debug_hints": "RenderFlex overflowed means wrap in Expanded/Flexible/SingleChildScrollView; setState called after dispose means missing mounted check."
+    },
+    "bash": {
+      "name": "Bash / Shell",
+      "runtime": "Bash 5.2 (Android Termux)",
+      "keywords": ["bash", "sh", "shell", "script", "curl", "grep", "awk", "sed", "git", "termux"],
+      "idioms": "Start scripts with #!/usr/bin/env bash and set -euo pipefail; quote all variable expansions (\"$var\"); use [[ ... ]] for conditionals and $() for command substitution.",
+      "pitfalls": "Unquoted variables break on spaces; avoid parsing ls output; Android Termux uses $PREFIX instead of /usr/local.",
+      "debug_hints": "Permission denied means chmod +x script.sh; command not found in Termux means package may need pkg/apt install."
+    },
+    "go": {
+      "name": "Go",
+      "runtime": "Go toolchain",
+      "keywords": ["go", "golang", "goroutine", "channel", "struct", "interface", "slice"],
+      "idioms": "Return (value, error) and check err != nil immediately; use defer for cleanup; keep interfaces small; use context.Context for cancellation and timeouts.",
+      "pitfalls": "Avoid nil map writes (initialize with make); guard shared state with sync.Mutex or channels; close channels only from sender side.",
+      "debug_hints": "Deadlock panic means all goroutines are blocked on unbuffered channels or mutexes; race detector catches concurrent map read/write."
+    },
+    "rust": {
+      "name": "Rust",
+      "runtime": "rustc / Cargo",
+      "keywords": ["rust", "cargo", "borrow", "lifetime", "match", "result", "option", "tokio"],
+      "idioms": "Use Result<T, E> with ? operator, Option<T> combinators, exhaustive match, iterators, and derive(Debug, Clone, PartialEq).",
+      "pitfalls": "Avoid .unwrap() in production paths (use ?, expect, or match); respect borrow checker rules (one &mut or many &); prefer slices (&str, &[T]) in function params.",
+      "debug_hints": "E0382 (use of moved value) means borrow with & or clone; E0597 (does not live long enough) means value is dropped before reference."
+    },
+    "sql": {
+      "name": "SQL",
+      "runtime": "SQLite / PostgreSQL / MySQL",
+      "keywords": ["sql", "sqlite", "postgres", "mysql", "select", "join", "index", "query", "database"],
+      "idioms": "Use parameterized queries (never string concatenation), explicit column lists instead of SELECT *, CTEs (WITH) for readability, and indexes on foreign/filter keys.",
+      "pitfalls": "NULL != NULL (use IS NULL / IS NOT NULL); watch N+1 queries; wrap multi-step writes in transactions; avoid SQL injection.",
+      "debug_hints": "Ambiguous column name means table alias is needed in JOIN; syntax errors near reserved words need quoting or renaming."
+    }
+  }
+}

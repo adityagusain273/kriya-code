@@ -72,7 +72,7 @@ class _ServerPanelState extends State<ServerPanel> {
         title: const Text('Open untrusted server?'),
         content: Text(
           'This page is served by an external dev server on port ${server.port}, '
-          'not by B Code. B Code cannot protect it: they can run any code they '
+          'not by Kriya. Kriya cannot protect it: they can run any code they '
           'want in this window. Only open a server you started yourself.',
         ),
         actions: [

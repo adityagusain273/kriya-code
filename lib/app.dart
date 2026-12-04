@@ -52,6 +52,7 @@ class _BCodeAppState extends State<BCodeApp> {
   final GlobalKey _repaintBoundaryKey = GlobalKey();
   StreamSubscription<CrashEvent>? _crashSub;
   bool _isShowingCrashDialog = false;
+  bool _hasShownCrashPopup = false;
   DateTime? _lastCrashDialogAt;
 
   late ThemeMode _themeMode;
@@ -89,7 +90,7 @@ class _BCodeAppState extends State<BCodeApp> {
   }
 
   void _onCrashEvent(CrashEvent event) {
-    if (!mounted || _isShowingCrashDialog) return;
+    if (!mounted || _isShowingCrashDialog || _hasShownCrashPopup) return;
     final last = _lastCrashDialogAt;
     if (last != null &&
         DateTime.now().difference(last) < widget.crashDialogCooldown) {
@@ -108,7 +109,13 @@ class _BCodeAppState extends State<BCodeApp> {
     var reportBugRequested = false;
     try {
       final navContext = _navigatorKey.currentContext;
-      if (!mounted || navContext == null || !navContext.mounted) return;
+      if (!mounted ||
+          _hasShownCrashPopup ||
+          navContext == null ||
+          !navContext.mounted) {
+        return;
+      }
+      _hasShownCrashPopup = true;
       final action =
           await showDialog<({bool reportBug, String? screenshotPath})>(
         context: navContext,

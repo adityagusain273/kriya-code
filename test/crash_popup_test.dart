@@ -114,6 +114,38 @@ void main() {
       expect(find.text('Unexpected Error'), findsNothing);
     });
 
+    testWidgets('shows crash popup only once per session even with zero cooldown',
+        (tester) async {
+      final settings = await createSettings();
+
+      await tester.pumpWidget(
+        BCodeApp(
+          settings: settings,
+          crashDialogCooldown: Duration.zero,
+          home: const Scaffold(body: Text('Home')),
+        ),
+      );
+      await tester.pump();
+
+      CrashReporter.recordZoneError(
+        StateError('First crash'),
+        StackTrace.current,
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Unexpected Error'), findsOneWidget);
+
+      await tester.tap(find.text('Dismiss'));
+      await tester.pumpAndSettle();
+      expect(find.text('Unexpected Error'), findsNothing);
+
+      CrashReporter.recordZoneError(
+        StateError('Later crash after dismiss'),
+        StackTrace.current,
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Unexpected Error'), findsNothing);
+    });
+
     testWidgets('captures screenshot and redirects to pre-filled bug report',
         (tester) async {
       final settings = await createSettings();

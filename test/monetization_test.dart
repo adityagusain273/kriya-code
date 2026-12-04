@@ -180,7 +180,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('B CODE PRO'), findsOneWidget);
+      expect(find.text('KRIYA PRO'), findsOneWidget);
       expect(find.text('Pro Semester Pass (₹49 / 6 Months)'), findsOneWidget);
       expect(find.text('Free Forever (Student Guarantee)'), findsOneWidget);
       expect(find.text('⚡ 100% Zero Ads across the entire app'), findsOneWidget);
@@ -558,7 +558,55 @@ void main() {
 
       expect(results, [false, false, true]);
     });
+
+    testWidgets('ProPaywallSheet shows expiry warning and renew CTA within 14 days',
+        (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      final now = DateTime.utc(2026, 12, 1);
+      final entitlements = LocalEntitlementService(
+        prefs,
+        verifier: _ExpiringSoonTestVerifier(now.add(const Duration(days: 5))),
+        clock: () => now,
+      );
+      await entitlements.activateWithLicenseKey(validTestLicense);
+      sl.registerSingleton<EntitlementService>(entitlements);
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: Scaffold(
+            body: ProPaywallSheet(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        find.textContaining('expires in 5 days'),
+        findsOneWidget,
+      );
+      expect(find.text('Renew Semester Pass (₹49)'), findsOneWidget);
+    });
   });
+}
+
+class _ExpiringSoonTestVerifier extends LicenseVerifier {
+  final DateTime expiry;
+  _ExpiringSoonTestVerifier(this.expiry);
+
+  @override
+  LicenseValidationResult validate(
+    String keyString, {
+    String? currentDeviceId,
+    int? minClockEpoch,
+    DateTime? now,
+  }) {
+    return LicenseValidationResult(
+      isValid: true,
+      deviceId: currentDeviceId,
+      expiryDate: expiry,
+    );
+  }
 }
 
 class _AlwaysValidTestVerifier extends LicenseVerifier {

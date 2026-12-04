@@ -294,7 +294,7 @@ class _ProPaywallSheetState extends State<ProPaywallSheet> {
                       Icon(Icons.bolt_rounded, color: Colors.black, size: 18),
                       SizedBox(width: 4),
                       Text(
-                        'B CODE PRO',
+                        'KRIYA PRO',
                         style: TextStyle(
                           color: Colors.black,
                           fontWeight: FontWeight.w900,
@@ -404,6 +404,74 @@ class _ProPaywallSheetState extends State<ProPaywallSheet> {
                               fontWeight: FontWeight.bold,
                               fontSize: 14,
                             ),
+                          ),
+                        ],
+                      ),
+                    );
+                  },
+                ),
+                Builder(
+                  builder: (context) {
+                    final expiry = entitlements?.proExpiryDate;
+                    if (expiry == null) return const SizedBox.shrink();
+                    final now = entitlements!.effectiveNow;
+                    final daysLeft = expiry.difference(now).inDays;
+                    if (daysLeft > 14) return const SizedBox.shrink();
+                    final label = daysLeft <= 0
+                        ? 'Your Semester Pass expires today. Renew now to stay ad-free.'
+                        : 'Your Semester Pass expires in $daysLeft day${daysLeft == 1 ? '' : 's'}. Renew early to stay ad-free.';
+                    return Padding(
+                      padding: const EdgeInsets.only(top: 10),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFFFB74D).withValues(alpha: 0.12),
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(
+                                color: const Color(0xFFFFB74D).withValues(alpha: 0.4),
+                              ),
+                            ),
+                            child: Row(
+                              children: [
+                                const Icon(
+                                  Icons.schedule_rounded,
+                                  color: Color(0xFFFFB74D),
+                                  size: 16,
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    label,
+                                    style: const TextStyle(
+                                      color: Color(0xFFFFB74D),
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(height: 10),
+                          FilledButton.icon(
+                            icon: const Icon(Icons.qr_code_2_rounded, size: 20),
+                            label: const Text('Renew Semester Pass (₹49)'),
+                            style: FilledButton.styleFrom(
+                              backgroundColor: const Color(0xFF00E676),
+                              foregroundColor: Colors.black,
+                              minimumSize: const Size.fromHeight(46),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(14),
+                              ),
+                              textStyle: const TextStyle(
+                                fontWeight: FontWeight.bold,
+                                fontSize: 14,
+                              ),
+                            ),
+                            onPressed: () => _openPaymentModal(context),
                           ),
                         ],
                       ),
@@ -590,7 +658,9 @@ class UpiScanPaySheet extends StatelessWidget {
     } else if (context.mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('Could not open Telegram. Message @bakadev directly.'),
+          content: Text(
+            'Could not open Telegram. Message @${AppConstants.proTelegramUsername} directly.',
+          ),
         ),
       );
     }
@@ -861,7 +931,7 @@ class UpiScanPaySheet extends StatelessWidget {
                     SizedBox(width: 8),
                     Expanded(
                       child: Text(
-                        'Safe to switch apps. You can reopen this screen anytime to unlock.',
+                        'Safe to switch apps. Switched or reset your phone? Email adityagusain273@gmail.com with your UTR & new Device ID to transfer.',
                         style: TextStyle(color: Colors.white60, fontSize: 11),
                       ),
                     ),

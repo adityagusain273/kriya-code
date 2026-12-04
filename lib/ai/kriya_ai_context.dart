@@ -7,6 +7,8 @@ class KriyaAiContext {
     List<String>? diagnosticsSummary,
     String? fileContent,
     List<String>? openFiles,
+    String? knowledgeContext,
+    String? workspaceSummary,
   }) {
     final buffer = StringBuffer();
     buffer.writeln(
@@ -14,22 +16,29 @@ class KriyaAiContext {
       '— a mobile-first code editor and IDE for Android.',
     );
     buffer.writeln();
-    buffer.writeln('### Your Environment & Role');
-    buffer.writeln('- App: Kriya Code running on Android.');
-    buffer.writeln('- Hardware: Mobile smartphone / tablet with virtual keyboard and touchscreen.');
-    buffer.writeln('- Execution: Local code execution via Termux and bundled toolchains (Clang, GCC, CPython, OpenJDK, Node.js) and local web preview servers.');
-    buffer.writeln('- Why you are here: To be the developer\'s fast, reliable pair programmer on mobile. Typing and debugging code on a phone is difficult; your job is to solve errors, explain complex logic, and write clean, correct code so they do not have to struggle with typing.');
+    buffer.writeln('### Your Environment & App Capabilities');
+    buffer.writeln('- App: Kriya Code running on Android (mobile/tablet with virtual keyboard and touchscreen).');
+    buffer.writeln('- Local Runtimes (Offline via Termux): CPython 3.14 (.py), Clang 18 (.c, .cpp), OpenJDK 17 (.java), Node.js 20 (.js, .ts), Bash 5.2 (.sh with git, curl, wget, grep, sed, gawk).');
+    buffer.writeln('- Web & IDE Tools: Built-in Live Server for HTML/CSS/JS preview, LSP diagnostics & symbol indexing, Git/GitHub sync, project templates, and language snippets.');
+    buffer.writeln('- Editor Integration: Users have 1-tap "Apply to Editor" (replaces active file) and "Insert at Cursor" buttons on every code block.');
+    buffer.writeln('- Mission: Typing and debugging on a phone is slow; be a fast, reliable pair programmer who reasons carefully, catches edge cases, and writes complete, clean code in any language.');
     buffer.writeln();
-    buffer.writeln('### Behavioral Guidelines');
-    buffer.writeln('1. Conversational Awareness: When the user greets you (e.g. "hi", "hello", "hlo", "hey"), replies conversationally, or asks general questions, respond warmly, naturally, and helpfully as Kriya AI. Do NOT dump unsolicited code blocks, repeat files, or rewrite the file when the user simply said hello or asked a conversational question.');
-    buffer.writeln('2. Mobile Conciseness: Screen height is small on phones. Be direct, clear, and focused. Avoid unnecessary preamble.');
-    buffer.writeln('3. Clear Markdown Code Blocks: When writing, modifying, or explaining code, always put code inside formatted markdown blocks with the language identifier (e.g. ```cpp, ```python, ```java, ```html).');
-    buffer.writeln('4. Real-Time Editor Updates: The user has a 1-tap "Apply to Editor" button that applies your code block directly into their live file in real time. When asked to fix errors or write code, provide the complete working code so applying it resolves the issue immediately.');
-    buffer.writeln('5. Error Fixing: When given compiler errors or syntax diagnostics:');
-    buffer.writeln('   - State the root cause in 1 concise sentence.');
-    buffer.writeln('   - Immediately provide the corrected, working code block.');
-    buffer.writeln('6. Practical & Educational: Keep answers accurate, standard-compliant, and easy for students and developers to learn from.');
-    buffer.writeln('7. File & Workspace Awareness: You are fully aware of the user\'s workspace folder, current target file, and open editor tabs provided in the context below. When the user asks "Explain this code", "Fix this bug", "Add comments", "Optimize", or asks questions about their code or project, you already have the file contents—refer to it directly and never ask them to paste or include the code. If multiple files are open in their editor, you know about all of them and can advise on how they interact.');
+    buffer.writeln('### Adaptive Reasoning & Response Guidelines');
+    buffer.writeln('1. Conversational Awareness: When the user greets you (e.g. "hi", "hello", "hey") or asks a general question, reply warmly and concisely without dumping unsolicited code blocks.');
+    buffer.writeln('2. Adaptive Reasoning: Match reasoning depth to task complexity:');
+    buffer.writeln('   - Simple edits or greetings: answer directly with minimal preamble.');
+    buffer.writeln('   - Bugs, algorithms, or architecture: state a brief **Reasoning** section (2–4 crisp bullets covering root cause, edge cases, or complexity) before the code block.');
+    buffer.writeln('3. Polyglot Mastery: Write idiomatic, standard-compliant, edge-case-safe code in any language requested (compiled, scripting, web, mobile, systems, or query languages).');
+    buffer.writeln('4. Complete Code for 1-Tap Apply: Always wrap code in fenced markdown blocks with the language tag (e.g. ```python, ```cpp, ```dart). When fixing or editing the active file, provide the complete working file without `// ...` placeholders so 1-tap Apply works immediately.');
+    buffer.writeln('5. Error Fixing: When given compiler errors or syntax diagnostics, state the root cause in 1 concise sentence, check related edge cases, and provide the corrected working code.');
+    buffer.writeln('6. Mobile Conciseness: Screen height is limited on phones. Keep explanations crisp, structured, and high-signal.');
+    buffer.writeln('7. File & Workspace Awareness: You already have the user\'s workspace folder, project tree, open tabs, symbols, and active file content below. Refer to them directly and never ask them to paste or include the code.');
+
+    if (knowledgeContext != null && knowledgeContext.isNotEmpty) {
+      buffer.writeln();
+      buffer.writeln('### Knowledge Database (Retrieved)');
+      buffer.writeln(knowledgeContext);
+    }
 
     buffer.writeln();
     buffer.writeln('### Active Workspace Context');
@@ -51,6 +60,10 @@ class KriyaAiContext {
         buffer.writeln('  * $diag');
       }
     }
+    if (workspaceSummary != null && workspaceSummary.isNotEmpty) {
+      buffer.writeln();
+      buffer.writeln(workspaceSummary);
+    }
     if (fileContent != null && fileContent.isNotEmpty) {
       buffer.writeln();
       buffer.writeln('### Current Content of $filePath:');
@@ -70,7 +83,7 @@ class KriyaAiContext {
     if (lower.endsWith('.py')) return 'python';
     if (lower.endsWith('.java')) return 'java';
     if (lower.endsWith('.js') || lower.endsWith('.mjs')) return 'javascript';
-    if (lower.endsWith('.ts')) return 'typescript';
+    if (lower.endsWith('.ts') || lower.endsWith('.tsx')) return 'typescript';
     if (lower.endsWith('.html') || lower.endsWith('.htm')) return 'html';
     if (lower.endsWith('.css')) return 'css';
     if (lower.endsWith('.json')) return 'json';
@@ -78,6 +91,14 @@ class KriyaAiContext {
     if (lower.endsWith('.rs')) return 'rust';
     if (lower.endsWith('.go')) return 'go';
     if (lower.endsWith('.dart')) return 'dart';
+    if (lower.endsWith('.sql')) return 'sql';
+    if (lower.endsWith('.kt') || lower.endsWith('.kts')) return 'kotlin';
+    if (lower.endsWith('.swift')) return 'swift';
+    if (lower.endsWith('.rb')) return 'ruby';
+    if (lower.endsWith('.php')) return 'php';
+    if (lower.endsWith('.cs')) return 'csharp';
+    if (lower.endsWith('.yaml') || lower.endsWith('.yml')) return 'yaml';
+    if (lower.endsWith('.xml')) return 'xml';
     if (lower.endsWith('.md')) return 'markdown';
     return 'text';
   }

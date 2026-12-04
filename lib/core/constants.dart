@@ -50,5 +50,5 @@ class AppConstants {
   static const proPriceInr = 49;
   static const proUpiId = 'bakadev@upi';
   static const proPayeeName = 'Aditya';
-  static const proTelegramUsername = 'bcode_pro_bot';
+  static const proTelegramUsername = 'kriya_pro_bot';
 }

@@ -14,6 +14,7 @@ import '../../monetization/runtime_unlock_flow.dart';
 import '../../workspace/fs_service.dart';
 import '../ai_service.dart';
 import '../kriya_ai_context.dart';
+import '../kriya_knowledge_base.dart';
 import 'ai_provider_config_sheet.dart';
 
 class AiChatMessage {
@@ -370,6 +371,14 @@ class _AiAssistSheetState extends State<AiAssistSheet> {
     final currentFolder = _activeWorkspaceFolder ?? widget.workspaceFolder;
     final lang = KriyaAiContext.inferLanguage(currentFile);
     final openFileNames = _openTabs.map((t) => t.name).toList();
+    final retrieved = await KriyaKnowledgeBase.instance.retrieveContext(
+      userQuery: cleanPrompt,
+      languageId: lang,
+      diagnosticsSummary: widget.diagnosticsSummary,
+      openTabs: _openTabs,
+      activeFilePath: currentFile,
+      fsService: sl.isRegistered<FsService>() ? sl<FsService>() : null,
+    );
 
     final systemPrompt = KriyaAiContext.buildSystemPrompt(
       filePath: currentFile,
@@ -378,6 +387,8 @@ class _AiAssistSheetState extends State<AiAssistSheet> {
       diagnosticsSummary: widget.diagnosticsSummary,
       fileContent: currentCode,
       openFiles: openFileNames,
+      knowledgeContext: retrieved.knowledgeContext,
+      workspaceSummary: retrieved.workspaceSummary,
     );
 
     // Prepare multi-turn messages

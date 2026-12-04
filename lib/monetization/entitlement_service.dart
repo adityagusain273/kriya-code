@@ -33,6 +33,7 @@ abstract class EntitlementService {
   Future<void> restore();
 
   bool get isPro;
+  DateTime? get proExpiryDate;
   DateTime get effectiveNow;
 
   Future<Entitlements> current();
@@ -152,6 +153,9 @@ class LocalEntitlementService with ChangeNotifier implements EntitlementService 
       notifyListeners();
     }
   }
+
+  @override
+  DateTime? get proExpiryDate => isPro ? _proExpiryDate : null;
 
   @override
   bool get isPro {

@@ -145,6 +145,9 @@ class _MockProEntitlementService implements EntitlementService {
   bool get isPro => true;
 
   @override
+  DateTime? get proExpiryDate => null;
+
+  @override
   DateTime get effectiveNow => DateTime.now();
   @override
   Future<LicenseValidationResult> activateWithLicenseKey(String licenseKey) async {

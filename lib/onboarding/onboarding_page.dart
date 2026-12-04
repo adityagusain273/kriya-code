@@ -76,10 +76,12 @@ class _OnboardingPageState extends State<OnboardingPage>
 
   void _next() {
     if (_step < _totalSteps) {
-      _pageCtrl.nextPage(
-        duration: const Duration(milliseconds: 350),
-        curve: Curves.easeInOutCubic,
-      );
+      if (_pageCtrl.hasClients) {
+        _pageCtrl.nextPage(
+          duration: const Duration(milliseconds: 350),
+          curve: Curves.easeInOutCubic,
+        );
+      }
       setState(() => _step++);
       _triggerPageAnim(_step);
     } else {

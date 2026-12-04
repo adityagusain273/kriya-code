@@ -13,7 +13,9 @@ services:
         sync: false
       - key: LICENSE_PRIVATE_KEY_B64
         sync: false
+      - key: DATABASE_URL
+        sync: false
       - key: ADMIN_CHAT_ID
         value: "8300325340"
       - key: RENDER_EXTERNAL_URL
-        value: "https://bcode-pro-telegram-bot.onrender.com"
+        value: "https://bcode-pro-telegram-bot-jyx2.onrender.com"

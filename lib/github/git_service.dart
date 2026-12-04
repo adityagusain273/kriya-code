@@ -32,7 +32,7 @@ class GitIdentityProvider {
     final email = store.gitEmail.trim();
     return GitIdentity(
       name: name.isNotEmpty ? name : 'Kriya User',
-      email: email.isNotEmpty ? email : 'user@bcode.local',
+      email: email.isNotEmpty ? email : 'user@kriya.local',
     );
   }
 }

@@ -44,7 +44,9 @@ class _QuotaFakeAdService implements AdService {
 class FakeEntitlementService implements EntitlementService {
   @override
   bool isPro;
-  FakeEntitlementService({this.isPro = false});
+  @override
+  DateTime? proExpiryDate;
+  FakeEntitlementService({this.isPro = false, this.proExpiryDate});
 
   @override
   DateTime get effectiveNow => DateTime.now();
@@ -264,7 +266,7 @@ void main() {
       await tester.tap(find.text('Upgrade to Pro'));
       await tester.pumpAndSettle();
 
-      expect(find.text('B CODE PRO'), findsOneWidget);
+      expect(find.text('KRIYA PRO'), findsOneWidget);
       expect(find.text('Pro Semester Pass (₹49 / 6 Months)'), findsOneWidget);
       expect(dispatchCount, 0);
 
@@ -340,7 +342,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 100));
 
       expect(dispatchCount, 1);
-      expect(find.text('B CODE PRO'), findsNothing);
+      expect(find.text('KRIYA PRO'), findsNothing);
 
       await tester.pumpWidget(const SizedBox());
       await tester.pump();
