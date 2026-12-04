@@ -28,13 +28,15 @@ enum AiProvider {
 
 AiProvider detectAiProvider(String apiKey) {
   final clean = apiKey.trim();
-  if (clean.startsWith('AIza') || clean.startsWith('AQ'))
+  if (clean.startsWith('AIza') || clean.startsWith('AQ')) {
     return AiProvider.gemini;
+  }
   if (clean.startsWith('gsk_')) return AiProvider.groq;
   if (clean.startsWith('sk-ant-')) return AiProvider.anthropic;
   if (clean.startsWith('sk-or-')) return AiProvider.openRouter;
-  if (clean.startsWith('ghp_') || clean.startsWith('github_pat_'))
+  if (clean.startsWith('ghp_') || clean.startsWith('github_pat_')) {
     return AiProvider.github;
+  }
   if (clean.startsWith('sk-')) return AiProvider.openAi;
   return AiProvider.unknown;
 }
@@ -968,8 +970,9 @@ class AiService {
 
         for (final fallbackModel in sortedFallbacks) {
           if (fallbackModel == currentModel) continue;
-          if (fallbackModel.contains('tts') || fallbackModel.contains('image'))
+          if (fallbackModel.contains('tts') || fallbackModel.contains('image')) {
             continue;
+          }
 
           try {
             final retryUri = Uri.parse(

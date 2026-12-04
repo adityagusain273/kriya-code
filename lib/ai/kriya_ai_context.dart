@@ -99,7 +99,9 @@ class KriyaAiContext {
         lower.endsWith('.cc') ||
         lower.endsWith('.cxx') ||
         lower.endsWith('.h') ||
-        lower.endsWith('.hpp')) return 'cpp';
+        lower.endsWith('.hpp')) {
+      return 'cpp';
+    }
     if (lower.endsWith('.py')) return 'python';
     if (lower.endsWith('.java')) return 'java';
     if (lower.endsWith('.js') || lower.endsWith('.mjs')) return 'javascript';

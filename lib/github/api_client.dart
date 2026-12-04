@@ -39,8 +39,9 @@ class GitHubApiClient {
       final uri = Uri.parse('${AppConstants.githubApiBase}$path')
           .replace(queryParameters: {...?query, 'per_page': '$_perPage'});
       final response = await _client.get(uri, headers: _headers(token));
-      if (response.statusCode == 401)
+      if (response.statusCode == 401) {
         return Err('Unauthorized — token expired. Re-login.');
+      }
       if (response.statusCode != 200) {
         return Err('GitHub API error ${response.statusCode}');
       }
@@ -153,8 +154,9 @@ class GitHubApiClient {
       final uri = Uri.parse('${AppConstants.githubApiBase}$path')
           .replace(queryParameters: {...?query, 'per_page': '$_perPage'});
       final response = await _client.get(uri, headers: _headers(token));
-      if (response.statusCode == 401)
+      if (response.statusCode == 401) {
         return Err('Unauthorized — token expired. Re-login.');
+      }
       if (response.statusCode != 200) {
         return Err('GitHub API error ${response.statusCode}');
       }
@@ -177,8 +179,9 @@ class GitHubApiClient {
         Uri.parse('${AppConstants.githubApiBase}$path'),
         headers: _headers(token),
       );
-      if (response.statusCode == 401)
+      if (response.statusCode == 401) {
         return Err('Unauthorized — token expired. Re-login.');
+      }
       if (response.statusCode != 200) {
         return Err('GitHub API error ${response.statusCode}');
       }
@@ -220,8 +223,9 @@ class GitHubApiClient {
           if (inputs != null && inputs.isNotEmpty) 'inputs': inputs,
         }),
       );
-      if (response.statusCode == 401)
+      if (response.statusCode == 401) {
         return Err('Unauthorized — token expired. Re-login.');
+      }
       if (response.statusCode == 204) return const Ok(null);
       return Err('GitHub refused the build (${response.statusCode}). '
           'Check the workflow exists on branch "$ref".');
@@ -309,8 +313,9 @@ class GitHubApiClient {
       Uri target = apiUri;
       if (response.statusCode == 302) {
         final location = response.headers['location'];
-        if (location == null)
+        if (location == null) {
           return Err('GitHub returned no download location.');
+        }
         target = apiUri.resolve(location);
       }
       if (target.scheme != 'https') {
