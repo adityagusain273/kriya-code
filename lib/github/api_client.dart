@@ -39,7 +39,8 @@ class GitHubApiClient {
       final uri = Uri.parse('${AppConstants.githubApiBase}$path')
           .replace(queryParameters: {...?query, 'per_page': '$_perPage'});
       final response = await _client.get(uri, headers: _headers(token));
-      if (response.statusCode == 401) return Err('Unauthorized — token expired. Re-login.');
+      if (response.statusCode == 401)
+        return Err('Unauthorized — token expired. Re-login.');
       if (response.statusCode != 200) {
         return Err('GitHub API error ${response.statusCode}');
       }
@@ -61,7 +62,8 @@ class GitHubApiClient {
       if (response.statusCode != 200) {
         return Err('Failed to load user (${response.statusCode})');
       }
-      return Ok(GHUser.fromJson(await decodeJsonBody(response) as Map<String, Object?>));
+      return Ok(GHUser.fromJson(
+          await decodeJsonBody(response) as Map<String, Object?>));
     } catch (e) {
       return Err(_describe(e));
     }
@@ -81,7 +83,8 @@ class GitHubApiClient {
       if (response.statusCode == 200 || response.statusCode == 204) {
         return const Ok(null);
       }
-      return Err('GitHub refused to revoke the token (${response.statusCode}).');
+      return Err(
+          'GitHub refused to revoke the token (${response.statusCode}).');
     } catch (e) {
       return Err(_describe(e));
     }
@@ -99,19 +102,30 @@ class GitHubApiClient {
     return error.toString();
   }
 
-  Future<Result<List<GHRepo>>> listRepos(String token) =>
-      _get('/user/repos', (items) => items.cast<Map<String, Object?>>().map(GHRepo.fromJson).toList(),
-          token: token);
+  Future<Result<List<GHRepo>>> listRepos(String token) => _get(
+      '/user/repos',
+      (items) =>
+          items.cast<Map<String, Object?>>().map(GHRepo.fromJson).toList(),
+      token: token);
 
-  Future<Result<List<GHBranch>>> listBranches(String token, String repo) => _get(
+  Future<Result<List<GHBranch>>> listBranches(String token, String repo) =>
+      _get(
         '/repos/$repo/branches',
-        (items) => items.cast<Map<String, Object?>>().map((j) => GHBranch.fromJson(j)).toList(),
+        (items) => items
+            .cast<Map<String, Object?>>()
+            .map((j) => GHBranch.fromJson(j))
+            .toList(),
         token: token,
       );
 
-  Future<Result<List<GHCommit>>> listCommits(String token, String repo, String branch) => _get(
+  Future<Result<List<GHCommit>>> listCommits(
+          String token, String repo, String branch) =>
+      _get(
         '/repos/$repo/commits',
-        (items) => items.cast<Map<String, Object?>>().map((j) => GHCommit.fromJson(j)).toList(),
+        (items) => items
+            .cast<Map<String, Object?>>()
+            .map((j) => GHCommit.fromJson(j))
+            .toList(),
         token: token,
         query: {'sha': branch},
       );
@@ -139,12 +153,14 @@ class GitHubApiClient {
       final uri = Uri.parse('${AppConstants.githubApiBase}$path')
           .replace(queryParameters: {...?query, 'per_page': '$_perPage'});
       final response = await _client.get(uri, headers: _headers(token));
-      if (response.statusCode == 401) return Err('Unauthorized — token expired. Re-login.');
+      if (response.statusCode == 401)
+        return Err('Unauthorized — token expired. Re-login.');
       if (response.statusCode != 200) {
         return Err('GitHub API error ${response.statusCode}');
       }
       final body = await decodeJsonBody(response) as Map<String, Object?>;
-      final items = (body[field] as List<Object?>? ?? const []).cast<Map<String, Object?>>();
+      final items = (body[field] as List<Object?>? ?? const [])
+          .cast<Map<String, Object?>>();
       return Ok(items.map(parse).toList());
     } catch (e) {
       return Err(_describe(e));
@@ -161,7 +177,8 @@ class GitHubApiClient {
         Uri.parse('${AppConstants.githubApiBase}$path'),
         headers: _headers(token),
       );
-      if (response.statusCode == 401) return Err('Unauthorized — token expired. Re-login.');
+      if (response.statusCode == 401)
+        return Err('Unauthorized — token expired. Re-login.');
       if (response.statusCode != 200) {
         return Err('GitHub API error ${response.statusCode}');
       }
@@ -203,7 +220,8 @@ class GitHubApiClient {
           if (inputs != null && inputs.isNotEmpty) 'inputs': inputs,
         }),
       );
-      if (response.statusCode == 401) return Err('Unauthorized — token expired. Re-login.');
+      if (response.statusCode == 401)
+        return Err('Unauthorized — token expired. Re-login.');
       if (response.statusCode == 204) return const Ok(null);
       return Err('GitHub refused the build (${response.statusCode}). '
           'Check the workflow exists on branch "$ref".');
@@ -291,12 +309,18 @@ class GitHubApiClient {
       Uri target = apiUri;
       if (response.statusCode == 302) {
         final location = response.headers['location'];
-        if (location == null) return Err('GitHub returned no download location.');
+        if (location == null)
+          return Err('GitHub returned no download location.');
         target = apiUri.resolve(location);
+      }
+      if (target.scheme != 'https') {
+        return Err('GitHub returned a non-HTTPS download location.');
       }
 
       final download = http.Request('GET', target)..followRedirects = true;
-      final stream = await _downloadClient.send(download).timeout(const Duration(minutes: 2));
+      final stream = await _downloadClient
+          .send(download)
+          .timeout(const Duration(minutes: 2));
       if (stream.statusCode != 200) {
         return Err('Download failed (${stream.statusCode}).');
       }
@@ -304,7 +328,8 @@ class GitHubApiClient {
       await for (final chunk in stream.stream) {
         bytes.addAll(chunk);
         if (bytes.length > maxBytes) {
-          return Err('Download is larger than ${maxBytes ~/ (1024 * 1024)} MB.');
+          return Err(
+              'Download is larger than ${maxBytes ~/ (1024 * 1024)} MB.');
         }
       }
       return Ok(bytes);
@@ -339,7 +364,8 @@ class GitHubApiClient {
     int maxBytes = 4 * 1024 * 1024,
   }) async {
     final result = await _download(
-      Uri.parse('${AppConstants.githubApiBase}${_repoPath(owner, repo)}/actions/jobs/$jobId/logs'),
+      Uri.parse(
+          '${AppConstants.githubApiBase}${_repoPath(owner, repo)}/actions/jobs/$jobId/logs'),
       token: token,
       maxBytes: maxBytes,
     );

@@ -17,6 +17,8 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
+import java.io.InputStream
+import java.io.OutputStream
 
 class MainActivity : FlutterActivity() {
     private val safChannelName = "bcode.saf"
@@ -41,6 +43,7 @@ class MainActivity : FlutterActivity() {
      * needs and below what a shared-storage dump would reach.
      */
     private val maxImportFiles = 20000
+    private val maxImportEntries = maxImportFiles * 2
     private val maxImportBytes = 512L * 1024 * 1024
     private val maxImportDepth = 32
 
@@ -323,6 +326,43 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    /** Declared size for [uri], or null when the provider does not publish one. */
+    private fun querySize(uri: Uri): Long? {
+        return try {
+            contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)
+                ?.use { cursor ->
+                    val index = cursor.getColumnIndex(OpenableColumns.SIZE)
+                    if (index >= 0 && cursor.moveToFirst() && !cursor.isNull(index)) {
+                        cursor.getLong(index)
+                    } else {
+                        null
+                    }
+                }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /**
+     * Copies [source] into [sink], refusing to write more than [limit] bytes.
+     *
+     * Returns the number of bytes written, or -1 when the stream would exceed
+     * [limit]. A malicious or broken DocumentsProvider can stream forever, so a
+     * between-files budget check is not enough: the copy itself has to be
+     * bounded or a single file can fill the device.
+     */
+    private fun copyCapped(source: InputStream, sink: OutputStream, limit: Long): Long {
+        val buffer = ByteArray(64 * 1024)
+        var total = 0L
+        while (true) {
+            val read = source.read(buffer)
+            if (read < 0) return total
+            if (total + read > limit) return -1
+            sink.write(buffer, 0, read)
+            total += read
+        }
+    }
+
     /**
      * Resolves a display name for a picked document.
      *
@@ -385,6 +425,7 @@ class MainActivity : FlutterActivity() {
     ): Triple<Int, Long, Boolean> {
         val rootId = DocumentsContract.getTreeDocumentId(treeUri)
         var files = 0
+        var entries = 0
         var bytes = 0L
         var truncated = false
 
@@ -410,6 +451,7 @@ class MainActivity : FlutterActivity() {
                     DocumentsContract.Document.COLUMN_DOCUMENT_ID,
                     DocumentsContract.Document.COLUMN_DISPLAY_NAME,
                     DocumentsContract.Document.COLUMN_MIME_TYPE,
+                    DocumentsContract.Document.COLUMN_SIZE,
                 ),
                 null,
                 null,
@@ -421,9 +463,15 @@ class MainActivity : FlutterActivity() {
                     .getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
                 val mimeIdx =
                     cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+                val sizeIdx =
+                    cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
 
                 while (cursor.moveToNext()) {
-                    if (files >= maxImportFiles || bytes >= maxImportBytes) {
+                    entries++
+                    if (entries > maxImportEntries ||
+                        files >= maxImportFiles ||
+                        bytes >= maxImportBytes
+                    ) {
                         truncated = true
                         break
                     }
@@ -434,6 +482,12 @@ class MainActivity : FlutterActivity() {
                     val mime = cursor.getString(mimeIdx)
                         ?: "application/octet-stream"
                     val name = safeEntryName(rawName) ?: continue
+                    val declaredSize =
+                        if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
+                            cursor.getLong(sizeIdx)
+                        } else {
+                            -1L
+                        }
 
                     val childUri =
                         DocumentsContract.buildDocumentUriUsingTree(treeUri, childId)
@@ -447,14 +501,29 @@ class MainActivity : FlutterActivity() {
                         continue
                     }
 
+                    // Refuse a file the provider declared too large before
+                    // opening it; an unknown size is caught by copyCapped.
+                    if (declaredSize > maxImportBytes - bytes) {
+                        truncated = true
+                        break
+                    }
+
                     val out = File(parentDir, name)
                     val input = contentResolver.openInputStream(childUri)
                     if (input == null) continue
+                    val remaining = maxImportBytes - bytes
                     var copied = 0L
+                    var exceeded = false
                     input.use { source ->
                         out.outputStream().use { sink ->
-                            copied = source.copyTo(sink)
+                            val written = copyCapped(source, sink, remaining)
+                            if (written < 0) exceeded = true else copied = written
                         }
+                    }
+                    if (exceeded) {
+                        out.delete()
+                        truncated = true
+                        break
                     }
                     bytes += copied
                     files++
@@ -537,19 +606,42 @@ class MainActivity : FlutterActivity() {
                     result?.success(null)
                     return
                 }
+                var dest: File? = null
                 try {
+                    val declared = querySize(uri)
+                    if (declared != null && declared > maxImportBytes) {
+                        result.error(
+                            "IMPORT_FAILED",
+                            "That file is larger than ${maxImportBytes / (1024 * 1024)} MB.",
+                            null
+                        )
+                        return
+                    }
                     val input = contentResolver.openInputStream(uri)
                     if (input == null) {
                         result.error("IMPORT_FAILED", "Cannot open input stream", null)
                         return
                     }
                     val dir = projectsDir()
-                    val dest = uniqueDestination(dir, displayNameFor(uri, "imported.txt"))
-                    input.use { stream ->
-                        dest.outputStream().use { output -> stream.copyTo(output) }
+                    val target = uniqueDestination(dir, displayNameFor(uri, "imported.txt"))
+                    dest = target
+                    val copied = input.use { stream ->
+                        target.outputStream().use { output ->
+                            copyCapped(stream, output, maxImportBytes)
+                        }
                     }
-                    result.success(dest.absolutePath)
+                    if (copied < 0) {
+                        target.delete()
+                        result.error(
+                            "IMPORT_FAILED",
+                            "That file is larger than ${maxImportBytes / (1024 * 1024)} MB.",
+                            null
+                        )
+                        return
+                    }
+                    result.success(target.absolutePath)
                 } catch (e: Exception) {
+                    dest?.delete()
                     result.error("IMPORT_FAILED", e.message, null)
                 }
             }

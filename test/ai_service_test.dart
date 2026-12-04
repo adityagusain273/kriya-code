@@ -12,31 +12,39 @@ void main() {
 
   group('detectAiProvider', () {
     test('detects Gemini from AIza and AQ prefixes', () {
-      expect(detectAiProvider('AIzaSyD-dummy-key-12345'), equals(AiProvider.gemini));
-      expect(detectAiProvider('AQ.Ab8RNdummykey12345'), equals(AiProvider.gemini));
+      expect(detectAiProvider('AIzaSyD-dummy-key-12345'),
+          equals(AiProvider.gemini));
+      expect(
+          detectAiProvider('AQ.Ab8RNdummykey12345'), equals(AiProvider.gemini));
       expect(detectAiProvider('AQdummykey12345'), equals(AiProvider.gemini));
     });
 
     test('detects Groq from gsk_ prefix', () {
-      expect(detectAiProvider('gsk_dummygroqkey12345'), equals(AiProvider.groq));
+      expect(
+          detectAiProvider('gsk_dummygroqkey12345'), equals(AiProvider.groq));
     });
 
     test('detects Anthropic Claude from sk-ant- prefix', () {
-      expect(detectAiProvider('sk-ant-api03-dummyclaude'), equals(AiProvider.anthropic));
+      expect(detectAiProvider('sk-ant-api03-dummyclaude'),
+          equals(AiProvider.anthropic));
     });
 
     test('detects OpenRouter from sk-or-v1- prefix', () {
-      expect(detectAiProvider('sk-or-v1-dummyopenrouter'), equals(AiProvider.openRouter));
+      expect(detectAiProvider('sk-or-v1-dummyopenrouter'),
+          equals(AiProvider.openRouter));
     });
 
     test('detects GitHub Models from ghp_ and github_pat_ prefix', () {
-      expect(detectAiProvider('ghp_dummygithubtoken'), equals(AiProvider.github));
-      expect(detectAiProvider('github_pat_dummygithubtoken'), equals(AiProvider.github));
+      expect(
+          detectAiProvider('ghp_dummygithubtoken'), equals(AiProvider.github));
+      expect(detectAiProvider('github_pat_dummygithubtoken'),
+          equals(AiProvider.github));
     });
 
     test('detects OpenAI from sk- and sk-proj- prefix', () {
       expect(detectAiProvider('sk-dummyopenaikey'), equals(AiProvider.openAi));
-      expect(detectAiProvider('sk-proj-dummyopenaikey'), equals(AiProvider.openAi));
+      expect(detectAiProvider('sk-proj-dummyopenaikey'),
+          equals(AiProvider.openAi));
     });
 
     test('returns unknown for unrecognized prefix', () {
@@ -65,7 +73,8 @@ void main() {
       expect(await service.getApiKey(), isNull);
     });
 
-    test('never stores API keys in SharedPreferences and migrates legacy key', () async {
+    test('never stores API keys in SharedPreferences and migrates legacy key',
+        () async {
       await prefs.setString('ai_user_api_key', 'gsk_legacy_pref_key_9999');
       final service = AiService(prefs: prefs);
 
@@ -74,15 +83,19 @@ void main() {
       expect(await service.getProvider(), equals(AiProvider.groq));
       expect(prefs.getString('ai_user_api_key'), isNull);
 
-      await service.setApiKeyForProvider(AiProvider.openAi, 'sk-new-openai-1234');
+      await service.setApiKeyForProvider(
+          AiProvider.openAi, 'sk-new-openai-1234');
       expect(prefs.getString('ai_user_api_key'), isNull);
       expect(prefs.getString('ai_api_key_openai'), isNull);
     });
 
-    test('supports per-provider keys, active provider switching, and model switching', () async {
+    test(
+        'supports per-provider keys, active provider switching, and model switching',
+        () async {
       final service = AiService(prefs: prefs);
 
-      await service.setApiKeyForProvider(AiProvider.gemini, 'AIzaSyGeminiKey1234');
+      await service.setApiKeyForProvider(
+          AiProvider.gemini, 'AIzaSyGeminiKey1234');
       await service.setApiKeyForProvider(AiProvider.groq, 'gsk_GroqKey5678');
 
       expect(await service.getActiveProvider(), equals(AiProvider.gemini));
@@ -92,8 +105,10 @@ void main() {
       expect(await service.getActiveProvider(), equals(AiProvider.groq));
       expect(await service.getApiKey(), equals('gsk_GroqKey5678'));
 
-      await service.setModelForProvider(AiProvider.groq, 'llama-3.1-8b-instant');
-      expect(service.getModelForProvider(AiProvider.groq), equals('llama-3.1-8b-instant'));
+      await service.setModelForProvider(
+          AiProvider.groq, 'llama-3.1-8b-instant');
+      expect(service.getModelForProvider(AiProvider.groq),
+          equals('llama-3.1-8b-instant'));
 
       expect(
         await service.getMaskedKeyForProvider(AiProvider.gemini),
@@ -131,7 +146,8 @@ void main() {
       expect(service.canRequest(true), isTrue);
     });
 
-    test('grantBonusQuota increases today quota and resists clock rollback', () async {
+    test('grantBonusQuota increases today quota and resists clock rollback',
+        () async {
       final service = AiService(prefs: prefs);
       await service.recordRequest(false);
       await service.recordRequest(false);
@@ -144,7 +160,10 @@ void main() {
       expect(service.canRequest(false), isTrue);
 
       // Simulate rolling system clock back to yesterday against future stored date.
-      final futureDate = DateTime.now().add(const Duration(days: 2)).toIso8601String().split('T')[0];
+      final futureDate = DateTime.now()
+          .add(const Duration(days: 2))
+          .toIso8601String()
+          .split('T')[0];
       await prefs.setString('ai_daily_usage_date', futureDate);
       await prefs.setInt('ai_daily_usage_count', 3);
       expect(service.getUsedQuotaToday(), equals(3));
@@ -177,10 +196,11 @@ void main() {
       );
     });
 
-    test('successfully calls Gemini endpoint with header and parses response', () async {
+    test('successfully calls Gemini endpoint with header and parses response',
+        () async {
       final mockClient = MockClient((request) async {
         expect(request.url.host, equals('generativelanguage.googleapis.com'));
-        expect(request.url.queryParameters['key'], equals('AQ.MockKey'));
+        expect(request.url.queryParameters.containsKey('key'), isFalse);
         expect(request.headers['x-goog-api-key'], equals('AQ.MockKey'));
 
         if (request.method == 'GET' && request.url.path.endsWith('/models')) {
@@ -227,17 +247,25 @@ void main() {
       expect(service.getRemainingQuotaToday(false), equals(2));
     });
 
-    test('Gemini falls back dynamically via ListModels when endpoints return 404', () async {
+    test(
+        'Gemini falls back dynamically via ListModels when endpoints return 404',
+        () async {
       final mockClient = MockClient((request) async {
-        if (request.method == 'POST' && request.url.path.contains('gemini-2.0-flash')) {
+        if (request.method == 'POST' &&
+            request.url.path.contains('gemini-2.0-flash')) {
           return http.Response(
-            jsonEncode({'error': {'message': 'Not found', 'code': 404}}),
+            jsonEncode({
+              'error': {'message': 'Not found', 'code': 404}
+            }),
             404,
           );
         }
-        if (request.method == 'POST' && request.url.path.contains('gemini-1.5-flash')) {
+        if (request.method == 'POST' &&
+            request.url.path.contains('gemini-1.5-flash')) {
           return http.Response(
-            jsonEncode({'error': {'message': 'Not found for v1beta', 'code': 404}}),
+            jsonEncode({
+              'error': {'message': 'Not found for v1beta', 'code': 404}
+            }),
             404,
           );
         }
@@ -255,7 +283,8 @@ void main() {
             headers: {'content-type': 'application/json'},
           );
         }
-        if (request.method == 'POST' && request.url.path.contains('gemini-2.5-flash')) {
+        if (request.method == 'POST' &&
+            request.url.path.contains('gemini-2.5-flash')) {
           return http.Response(
             jsonEncode({
               'candidates': [
@@ -285,7 +314,8 @@ void main() {
     test('successfully calls Groq OpenAI-compatible endpoint', () async {
       final mockClient = MockClient((request) async {
         expect(request.url.host, equals('api.groq.com'));
-        expect(request.headers['authorization'], equals('Bearer gsk_mockgroqkey'));
+        expect(
+            request.headers['authorization'], equals('Bearer gsk_mockgroqkey'));
 
         return http.Response(
           jsonEncode({
@@ -317,12 +347,15 @@ void main() {
       prefs = await SharedPreferences.getInstance();
     });
 
-    test('syncs live models for all 6 providers with proper endpoints and filters', () async {
+    test(
+        'syncs live models for all 6 providers with proper endpoints and filters',
+        () async {
       final requestedHosts = <String>[];
       final mockClient = MockClient((request) async {
         requestedHosts.add('${request.url.host}${request.url.path}');
         if (request.url.host == 'generativelanguage.googleapis.com') {
-          expect(request.url.queryParameters['key'], equals('AIzaSyncKey'));
+          expect(request.url.queryParameters.containsKey('key'), isFalse);
+          expect(request.headers['x-goog-api-key'], equals('AIzaSyncKey'));
           return http.Response(
             jsonEncode({
               'models': [
@@ -442,7 +475,9 @@ void main() {
       expect(requestedHosts.length, equals(6));
     });
 
-    test('replaces cached list removing decommissioned models and auto-falls back selected model', () async {
+    test(
+        'replaces cached list removing decommissioned models and auto-falls back selected model',
+        () async {
       final mockClient = MockClient((request) async {
         return http.Response(
           jsonEncode({
@@ -460,13 +495,16 @@ void main() {
       await service.setModelForProvider(AiProvider.groq, 'mixtral-8x7b-32768');
 
       final synced = await service.syncModelsForProvider(AiProvider.groq);
-      expect(synced, equals(['llama-3.3-70b-versatile', 'openai/gpt-oss-120b']));
+      expect(
+          synced, equals(['llama-3.3-70b-versatile', 'openai/gpt-oss-120b']));
       expect(synced, isNot(contains('mixtral-8x7b-32768')));
       expect(service.getModelsForProvider(AiProvider.groq), equals(synced));
-      expect(service.getModelForProvider(AiProvider.groq), equals('llama-3.3-70b-versatile'));
+      expect(service.getModelForProvider(AiProvider.groq),
+          equals('llama-3.3-70b-versatile'));
     });
 
-    test('reuses 24h cache unless force is true and refreshes when expired', () async {
+    test('reuses 24h cache unless force is true and refreshes when expired',
+        () async {
       var callCount = 0;
       final mockClient = MockClient((request) async {
         callCount++;
@@ -490,19 +528,26 @@ void main() {
       expect(cached, equals(['model-v1']));
       expect(callCount, equals(1));
 
-      final forced = await service.syncModelsForProvider(AiProvider.openRouter, force: true);
+      final forced = await service.syncModelsForProvider(AiProvider.openRouter,
+          force: true);
       expect(forced, equals(['model-v2']));
       expect(callCount, equals(2));
 
-      final expiredTs = DateTime.now().subtract(const Duration(hours: 25)).millisecondsSinceEpoch;
-      await prefs.setInt('ai_synced_models_ts_${AiProvider.openRouter.name}', expiredTs);
+      final expiredTs = DateTime.now()
+          .subtract(const Duration(hours: 25))
+          .millisecondsSinceEpoch;
+      await prefs.setInt(
+          'ai_synced_models_ts_${AiProvider.openRouter.name}', expiredTs);
 
-      final refreshed = await service.syncModelsForProvider(AiProvider.openRouter);
+      final refreshed =
+          await service.syncModelsForProvider(AiProvider.openRouter);
       expect(refreshed, equals(['model-v3']));
       expect(callCount, equals(3));
     });
 
-    test('gracefully keeps cached or default models on network failure or missing key', () async {
+    test(
+        'gracefully keeps cached or default models on network failure or missing key',
+        () async {
       final mockClient = MockClient((request) async {
         return http.Response('Server Error', 500);
       });
@@ -511,16 +556,20 @@ void main() {
 
       // Missing key for Groq should not hit network and should return defaults.
       final groqModels = await service.syncModelsForProvider(AiProvider.groq);
-      expect(groqModels, equals(AiService.defaultModelsByProvider[AiProvider.groq]));
+      expect(groqModels,
+          equals(AiService.defaultModelsByProvider[AiProvider.groq]));
 
       // Network failure for OpenRouter should fall back to defaults (or existing cache).
-      final orModels = await service.syncModelsForProvider(AiProvider.openRouter);
-      expect(orModels, equals(AiService.defaultModelsByProvider[AiProvider.openRouter]));
+      final orModels =
+          await service.syncModelsForProvider(AiProvider.openRouter);
+      expect(orModels,
+          equals(AiService.defaultModelsByProvider[AiProvider.openRouter]));
     });
   });
 
   group('KriyaAiContext', () {
-    test('builds contextual system prompt with mobile and Kriya Code awareness', () {
+    test('builds contextual system prompt with mobile and Kriya Code awareness',
+        () {
       final prompt = KriyaAiContext.buildSystemPrompt(
         filePath: 'lib/main.cpp',
         languageId: 'cpp',

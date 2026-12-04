@@ -7,12 +7,16 @@ import '../core/di.dart';
 import '../monetization/entitlement_service.dart';
 
 enum AiProvider {
-  gemini('Google Gemini', 'https://aistudio.google.com/app/apikey', 'Free (15 RPM / 1,500 req/day)'),
+  gemini('Google Gemini', 'https://aistudio.google.com/app/apikey',
+      'Free (15 RPM / 1,500 req/day)'),
   groq('Groq', 'https://console.groq.com/keys', 'Fast & Free (Llama 3.3 70B)'),
   openRouter('OpenRouter', 'https://openrouter.ai/keys', 'Multi-model hub'),
-  github('GitHub Models', 'https://github.com/settings/tokens', 'Free for GitHub users'),
-  openAi('OpenAI', 'https://platform.openai.com/api-keys', 'GPT-6.2 Sol / Luna'),
-  anthropic('Anthropic Claude', 'https://console.anthropic.com/', 'Claude Haiku 5.5'),
+  github('GitHub Models', 'https://github.com/settings/tokens',
+      'Free for GitHub users'),
+  openAi(
+      'OpenAI', 'https://platform.openai.com/api-keys', 'GPT-6.2 Sol / Luna'),
+  anthropic(
+      'Anthropic Claude', 'https://console.anthropic.com/', 'Claude Haiku 5.5'),
   unknown('Custom / Unknown', '', '');
 
   final String displayName;
@@ -24,11 +28,13 @@ enum AiProvider {
 
 AiProvider detectAiProvider(String apiKey) {
   final clean = apiKey.trim();
-  if (clean.startsWith('AIza') || clean.startsWith('AQ')) return AiProvider.gemini;
+  if (clean.startsWith('AIza') || clean.startsWith('AQ'))
+    return AiProvider.gemini;
   if (clean.startsWith('gsk_')) return AiProvider.groq;
   if (clean.startsWith('sk-ant-')) return AiProvider.anthropic;
   if (clean.startsWith('sk-or-')) return AiProvider.openRouter;
-  if (clean.startsWith('ghp_') || clean.startsWith('github_pat_')) return AiProvider.github;
+  if (clean.startsWith('ghp_') || clean.startsWith('github_pat_'))
+    return AiProvider.github;
   if (clean.startsWith('sk-')) return AiProvider.openAi;
   return AiProvider.unknown;
 }
@@ -152,7 +158,8 @@ class AiService {
             secureStorage == null ? const FlutterSecureStorage() : null,
         _client = client ?? http.Client();
 
-  String _storageKeyFor(AiProvider provider) => '$_secureKeyPrefix${provider.name}';
+  String _storageKeyFor(AiProvider provider) =>
+      '$_secureKeyPrefix${provider.name}';
 
   Future<void> _migrateLegacyKeysIfNeeded() async {
     if (_migratedLegacy) return;
@@ -168,7 +175,8 @@ class AiService {
 
     if (legacyKey == null && _legacySecureStorage != null) {
       try {
-        final fromDefault = await _legacySecureStorage.read(key: _legacySecureApiKey);
+        final fromDefault =
+            await _legacySecureStorage.read(key: _legacySecureApiKey);
         if (fromDefault != null && fromDefault.isNotEmpty) {
           legacyKey = fromDefault;
         }
@@ -353,7 +361,8 @@ class AiService {
     final saved = _prefs.getString('$_modelPrefPrefix${provider.name}');
     if (saved != null && saved.isNotEmpty) return saved;
     if (provider == AiProvider.gemini) {
-      final working = _workingGeminiModel ?? _prefs.getString('ai_working_gemini_model');
+      final working =
+          _workingGeminiModel ?? _prefs.getString('ai_working_gemini_model');
       if (working != null && working.isNotEmpty) return working;
     }
     return defaultModelFor(provider);
@@ -376,7 +385,10 @@ class AiService {
     final raw = _prefs.getString('$_syncedModelsPrefix${provider.name}');
     if (raw != null && raw.isNotEmpty) {
       try {
-        final decoded = (jsonDecode(raw) as List).whereType<String>().where((m) => m.isNotEmpty).toList();
+        final decoded = (jsonDecode(raw) as List)
+            .whereType<String>()
+            .where((m) => m.isNotEmpty)
+            .toList();
         if (decoded.isNotEmpty) return decoded;
       } catch (_) {}
     }
@@ -393,7 +405,8 @@ class AiService {
       final raw = _prefs.getString('$_syncedModelsPrefix${provider.name}');
       final ts = _prefs.getInt('$_syncedModelsTimestampPrefix${provider.name}');
       if (raw != null && raw.isNotEmpty && ts != null) {
-        final age = DateTime.now().difference(DateTime.fromMillisecondsSinceEpoch(ts));
+        final age =
+            DateTime.now().difference(DateTime.fromMillisecondsSinceEpoch(ts));
         if (age >= Duration.zero && age < modelSyncTtl) {
           return getModelsForProvider(provider);
         }
@@ -401,7 +414,8 @@ class AiService {
     }
 
     final apiKey = await getApiKeyForProvider(provider);
-    final requiresKey = provider != AiProvider.openRouter && provider != AiProvider.github;
+    final requiresKey =
+        provider != AiProvider.openRouter && provider != AiProvider.github;
     if (requiresKey && (apiKey == null || apiKey.trim().isEmpty)) {
       return getModelsForProvider(provider);
     }
@@ -413,7 +427,8 @@ class AiService {
         return getModelsForProvider(provider);
       }
 
-      await _prefs.setString('$_syncedModelsPrefix${provider.name}', jsonEncode(deduped));
+      await _prefs.setString(
+          '$_syncedModelsPrefix${provider.name}', jsonEncode(deduped));
       await _prefs.setInt(
         '$_syncedModelsTimestampPrefix${provider.name}',
         DateTime.now().millisecondsSinceEpoch,
@@ -445,11 +460,15 @@ class AiService {
           'https://api.groq.com/openai/v1/models',
           headers: {'Authorization': 'Bearer $cleanKey'},
         );
-        return ids.where((id) => !id.contains('whisper') && !id.contains('tts')).toList();
+        return ids
+            .where((id) => !id.contains('whisper') && !id.contains('tts'))
+            .toList();
       case AiProvider.openRouter:
         return _fetchOpenAiStyleModels(
           'https://openrouter.ai/api/v1/models',
-          headers: cleanKey.isNotEmpty ? {'Authorization': 'Bearer $cleanKey'} : const {},
+          headers: cleanKey.isNotEmpty
+              ? {'Authorization': 'Bearer $cleanKey'}
+              : const {},
         );
       case AiProvider.github:
         return _fetchGitHubCatalogModels(cleanKey);
@@ -480,12 +499,15 @@ class AiService {
         .get(Uri.parse(url), headers: headers)
         .timeout(const Duration(seconds: 8));
     if (res.statusCode != 200) {
-      throw AiException('Failed to fetch models (${res.statusCode})', res.statusCode);
+      throw AiException(
+          'Failed to fetch models (${res.statusCode})', res.statusCode);
     }
     final decoded = jsonDecode(res.body);
     final List items;
     if (decoded is Map<String, dynamic>) {
-      items = (decoded['data'] as List?) ?? (decoded['models'] as List?) ?? const [];
+      items = (decoded['data'] as List?) ??
+          (decoded['models'] as List?) ??
+          const [];
     } else if (decoded is List) {
       items = decoded;
     } else {
@@ -604,7 +626,8 @@ class AiService {
     final today = _getTodayString();
     final storedDate = _prefs.getString(_dailyBonusDateKey);
     if (storedDate != null && today.compareTo(storedDate) < 0) return;
-    final current = storedDate == today ? (_prefs.getInt(_dailyBonusKey) ?? 0) : 0;
+    final current =
+        storedDate == today ? (_prefs.getInt(_dailyBonusKey) ?? 0) : 0;
     await _prefs.setString(_dailyBonusDateKey, today);
     await _prefs.setInt(_dailyBonusKey, current + amount);
   }
@@ -656,11 +679,13 @@ class AiService {
     final provider = await getProvider();
     final apiKey = await getApiKey();
     if (apiKey == null || apiKey.isEmpty) {
-      throw const AiException('No API key configured. Paste an API key in Settings.');
+      throw const AiException(
+          'No API key configured. Paste an API key in Settings.');
     }
 
     if (!canRequest(isPro)) {
-      throw const AiException('Daily free AI limit reached (3/3). Upgrade to Pro for unlimited AI.');
+      throw const AiException(
+          'Daily free AI limit reached (3/3). Upgrade to Pro for unlimited AI.');
     }
 
     final responseText = await _dispatchMessages(
@@ -687,7 +712,9 @@ class AiService {
       case AiProvider.groq:
         return _callOpenAiCompatible(
           url: 'https://api.groq.com/openai/v1/chat/completions',
-          model: selectedModel.isNotEmpty ? selectedModel : 'llama-3.3-70b-versatile',
+          model: selectedModel.isNotEmpty
+              ? selectedModel
+              : 'llama-3.3-70b-versatile',
           apiKey: apiKey,
           messages: messages,
           systemPrompt: systemPrompt,
@@ -740,14 +767,16 @@ class AiService {
     final clean = apiKey.trim();
     if (clean.isEmpty) return [];
 
-    final encodedKey = Uri.encodeComponent(clean);
     final headers = {
       'Content-Type': 'application/json',
       'x-goog-api-key': clean,
     };
 
+    // The key travels only in the header. A `?key=` query string is recorded by
+    // proxies, crash reports and error messages; Google accepts the header on
+    // every Generative Language endpoint.
     final uri = Uri.parse(
-      'https://generativelanguage.googleapis.com/v1beta/models?key=$encodedKey',
+      'https://generativelanguage.googleapis.com/v1beta/models',
     );
     final res = await _client.get(uri, headers: headers);
     if (res.statusCode != 200) {
@@ -763,7 +792,9 @@ class AiService {
 
     for (final item in models) {
       if (item is Map) {
-        final methods = (item['supportedGenerationMethods'] as List?)?.cast<dynamic>() ?? [];
+        final methods =
+            (item['supportedGenerationMethods'] as List?)?.cast<dynamic>() ??
+                [];
         if (methods.contains('generateContent')) {
           final rawName = item['name'] as String? ?? '';
           if (rawName.isNotEmpty) {
@@ -783,7 +814,8 @@ class AiService {
   Future<String> verifyAndResolveActiveGeminiModel(String apiKey) async {
     final supported = await fetchSupportedGeminiModels(apiKey);
     if (supported.isEmpty) {
-      throw const AiException('No models supporting content generation found for this API key.');
+      throw const AiException(
+          'No models supporting content generation found for this API key.');
     }
 
     const preferredPriority = [
@@ -806,7 +838,6 @@ class AiService {
       return rankA.compareTo(rankB);
     });
 
-    final encodedKey = Uri.encodeComponent(apiKey.trim());
     final headers = {
       'Content-Type': 'application/json',
       'x-goog-api-key': apiKey.trim(),
@@ -814,7 +845,9 @@ class AiService {
     final probeBody = jsonEncode({
       'contents': [
         {
-          'parts': [{'text': 'ping'}]
+          'parts': [
+            {'text': 'ping'}
+          ]
         }
       ]
     });
@@ -823,9 +856,10 @@ class AiService {
       if (candidate.contains('tts') || candidate.contains('image')) continue;
       try {
         final uri = Uri.parse(
-          'https://generativelanguage.googleapis.com/v1beta/models/$candidate:generateContent?key=$encodedKey',
+          'https://generativelanguage.googleapis.com/v1beta/models/$candidate:generateContent',
         );
-        final res = await _client.post(uri, headers: headers, body: probeBody)
+        final res = await _client
+            .post(uri, headers: headers, body: probeBody)
             .timeout(const Duration(seconds: 6));
         if (res.statusCode == 200) {
           await setActiveGeminiModel(candidate);
@@ -860,7 +894,8 @@ class AiService {
     return verifyAndResolveActiveGeminiModel(apiKey);
   }
 
-  Future<String> _callGemini(String apiKey, List<Map<String, String>> messages, String? systemPrompt) async {
+  Future<String> _callGemini(String apiKey, List<Map<String, String>> messages,
+      String? systemPrompt) async {
     const preferredPriority = [
       'gemini-3.5-flash-lite',
       'gemini-flash-lite-latest',
@@ -876,7 +911,9 @@ class AiService {
     final requestBody = <String, dynamic>{
       if (systemPrompt != null && systemPrompt.isNotEmpty)
         'system_instruction': {
-          'parts': [{'text': systemPrompt}]
+          'parts': [
+            {'text': systemPrompt}
+          ]
         },
       'contents': contents,
     };
@@ -884,7 +921,9 @@ class AiService {
     for (final m in messages) {
       contents.add({
         'role': m['role'] == 'assistant' ? 'model' : 'user',
-        'parts': [{'text': m['content'] ?? ''}],
+        'parts': [
+          {'text': m['content'] ?? ''}
+        ],
       });
     }
 
@@ -893,7 +932,6 @@ class AiService {
       'x-goog-api-key': apiKey,
     };
 
-    final encodedKey = Uri.encodeComponent(apiKey);
     final activeModel = await resolveActiveGeminiModel(apiKey);
 
     http.Response? res;
@@ -901,13 +939,15 @@ class AiService {
 
     try {
       final uri = Uri.parse(
-        'https://generativelanguage.googleapis.com/v1beta/models/$currentModel:generateContent?key=$encodedKey',
+        'https://generativelanguage.googleapis.com/v1beta/models/$currentModel:generateContent',
       );
-      res = await _client.post(
-        uri,
-        headers: headers,
-        body: jsonEncode(requestBody),
-      ).timeout(const Duration(seconds: 12));
+      res = await _client
+          .post(
+            uri,
+            headers: headers,
+            body: jsonEncode(requestBody),
+          )
+          .timeout(const Duration(seconds: 12));
     } catch (_) {
       res = null;
     }
@@ -928,17 +968,20 @@ class AiService {
 
         for (final fallbackModel in sortedFallbacks) {
           if (fallbackModel == currentModel) continue;
-          if (fallbackModel.contains('tts') || fallbackModel.contains('image')) continue;
+          if (fallbackModel.contains('tts') || fallbackModel.contains('image'))
+            continue;
 
           try {
             final retryUri = Uri.parse(
-              'https://generativelanguage.googleapis.com/v1beta/models/$fallbackModel:generateContent?key=$encodedKey',
+              'https://generativelanguage.googleapis.com/v1beta/models/$fallbackModel:generateContent',
             );
-            final retryRes = await _client.post(
-              retryUri,
-              headers: headers,
-              body: jsonEncode(requestBody),
-            ).timeout(const Duration(seconds: 12));
+            final retryRes = await _client
+                .post(
+                  retryUri,
+                  headers: headers,
+                  body: jsonEncode(requestBody),
+                )
+                .timeout(const Duration(seconds: 12));
             if (retryRes.statusCode == 200) {
               res = retryRes;
               currentModel = fallbackModel;
@@ -964,7 +1007,8 @@ class AiService {
     }
 
     if (res == null) {
-      throw const AiException('Network connection error or timeout while calling Gemini.');
+      throw const AiException(
+          'Network connection error or timeout while calling Gemini.');
     }
 
     final errorData = _safeJsonDecode(res.body);
@@ -1013,7 +1057,8 @@ class AiService {
       }
 
       final errorData = _safeJsonDecode(res.body);
-      final msg = errorData?['error']?['message'] as String? ?? 'AI error (${res.statusCode})';
+      final msg = errorData?['error']?['message'] as String? ??
+          'AI error (${res.statusCode})';
       throw AiException(msg, res.statusCode);
     } catch (e) {
       if (e is AiException) rethrow;
@@ -1030,7 +1075,10 @@ class AiService {
     final uri = Uri.parse('https://api.anthropic.com/v1/messages');
     final formattedMessages = <Map<String, String>>[
       for (final m in messages)
-        {'role': m['role'] == 'assistant' ? 'assistant' : 'user', 'content': m['content'] ?? ''},
+        {
+          'role': m['role'] == 'assistant' ? 'assistant' : 'user',
+          'content': m['content'] ?? ''
+        },
     ];
 
     try {
@@ -1044,7 +1092,8 @@ class AiService {
         body: jsonEncode({
           'model': model,
           'max_tokens': 2048,
-          if (systemPrompt != null && systemPrompt.isNotEmpty) 'system': systemPrompt,
+          if (systemPrompt != null && systemPrompt.isNotEmpty)
+            'system': systemPrompt,
           'messages': formattedMessages,
         }),
       );
@@ -1059,7 +1108,8 @@ class AiService {
       }
 
       final errorData = _safeJsonDecode(res.body);
-      final msg = errorData?['error']?['message'] as String? ?? 'Anthropic API error (${res.statusCode})';
+      final msg = errorData?['error']?['message'] as String? ??
+          'Anthropic API error (${res.statusCode})';
       throw AiException(msg, res.statusCode);
     } catch (e) {
       if (e is AiException) rethrow;

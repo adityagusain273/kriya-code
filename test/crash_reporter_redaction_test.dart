@@ -59,6 +59,29 @@ void main() {
       expect(redacted, contains('[REDACTED]'));
     });
 
+    test('redacts cloud AI provider keys in URLs and headers', () {
+      const geminiKey = 'AIzaSyDummyKeyMaterialForTesting1234567890';
+      final url = CrashReporter.redactForTesting(
+        'https://generativelanguage.googleapis.com/v1beta/models?key=$geminiKey',
+      );
+      expect(url, isNot(contains(geminiKey)));
+      expect(url, contains('[REDACTED]'));
+
+      final header = CrashReporter.redactForTesting(
+        'x-goog-api-key: $geminiKey',
+      );
+      expect(header, isNot(contains(geminiKey)));
+      expect(header, contains('[REDACTED]'));
+
+      for (final key in [
+        'sk-ant-api03-abcdefghijklmnopqrstuvwxyz',
+        'gsk_abcdefghijklmnopqrstuvwxyz123456',
+      ]) {
+        final redacted = CrashReporter.redactForTesting('api_key=$key');
+        expect(redacted, isNot(contains(key)), reason: key);
+      }
+    });
+
     test('still redacts Bearer headers and client secrets', () {
       final redacted = CrashReporter.redactForTesting(
         'Authorization: Bearer abc123 client_secret=shhh789',

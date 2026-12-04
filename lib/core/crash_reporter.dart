@@ -49,6 +49,14 @@ class CrashReporter {
     // Matches both `access_token=xyz` and the JSON form `"access_token":"xyz"`:
     // after the key, the JSON form carries a closing quote before the colon.
     RegExp(r'access_token[=:"]+\s*(?:"[^"]*"|[^\s&"]+)', caseSensitive: false),
+    // Cloud-provider API keys. A failed request can put the key in the URI
+    // (`?key=AIza...`) or in a header, and this log is emailed to a human.
+    RegExp(r'[?&](?:key|api[_-]?key)=[^&\s]+', caseSensitive: false),
+    RegExp(r'(?:x-goog-api-key|x-api-key)\s*:\s*[^\s,}]+',
+        caseSensitive: false),
+    RegExp(r'\bAIza[A-Za-z0-9_\-]{30,}'),
+    RegExp(r'\bgsk_[A-Za-z0-9_\-]{20,}'),
+    RegExp(r'\bsk-[A-Za-z0-9_\-]{20,}'),
   ];
 
   static String _redact(String message) {
@@ -97,7 +105,8 @@ class CrashReporter {
     final prev = _lastError;
     if (prev != null &&
         prev.summary == summary &&
-        DateTime.now().difference(prev.timestamp) < const Duration(milliseconds: 500)) {
+        DateTime.now().difference(prev.timestamp) <
+            const Duration(milliseconds: 500)) {
       return;
     }
     _log('RENDER ERROR', msg);
@@ -108,7 +117,9 @@ class CrashReporter {
     for (final line in message.split('\n')) {
       final trimmed = line.trim();
       if (trimmed.isNotEmpty) {
-        return trimmed.length > 200 ? '${trimmed.substring(0, 197)}...' : trimmed;
+        return trimmed.length > 200
+            ? '${trimmed.substring(0, 197)}...'
+            : trimmed;
       }
     }
     return 'Unexpected error';
@@ -132,8 +143,8 @@ class CrashReporter {
     Directory? outputDir,
   }) async {
     try {
-      final boundary =
-          boundaryKey.currentContext?.findRenderObject() as RenderRepaintBoundary?;
+      final boundary = boundaryKey.currentContext?.findRenderObject()
+          as RenderRepaintBoundary?;
       if (boundary == null) return null;
       final image = await boundary.toImage(pixelRatio: 2.0);
       final byteData = await image.toByteData(format: ui.ImageByteFormat.png);
@@ -187,8 +198,10 @@ class CrashReporter {
         if (size > _maxLogBytes) {
           final content = await file.readAsString();
           final keepFrom = content.length - (_maxLogBytes ~/ 2);
-          final newContent = content.substring(keepFrom.clamp(0, content.length));
-          await file.writeAsString('--- LOG ROTATED ($size bytes trimmed) ---\n$newContent');
+          final newContent =
+              content.substring(keepFrom.clamp(0, content.length));
+          await file.writeAsString(
+              '--- LOG ROTATED ($size bytes trimmed) ---\n$newContent');
         }
       }
     } catch (_) {}
@@ -300,7 +313,8 @@ class CrashReporter {
     final Uri emailLaunchUri = Uri(
       scheme: 'mailto',
       path: 'adityagusain273@gmail.com',
-      query: 'subject=Kriya Bug Report / Feedback&body=${Uri.encodeComponent(reportBody)}\n\n(Please attach any screenshots here if applicable)',
+      query:
+          'subject=Kriya Bug Report / Feedback&body=${Uri.encodeComponent(reportBody)}\n\n(Please attach any screenshots here if applicable)',
     );
 
     try {

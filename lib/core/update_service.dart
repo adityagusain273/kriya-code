@@ -4,6 +4,8 @@ import 'package:http/http.dart' as http;
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import 'pinned_http.dart';
+
 class UpdateInfo {
   final bool hasUpdate;
   final String currentVersion;
@@ -21,6 +23,19 @@ class UpdateInfo {
 class UpdateService {
   static const String latestReleaseEndpoint =
       'https://api.github.com/repos/adityagusain273/kriya-code/releases/latest';
+
+  static const String _fallbackReleaseUrl =
+      'https://github.com/adityagusain273/kriya-code/releases/latest';
+
+  /// Only an https GitHub release page is opened. A malformed or intercepted
+  /// API response must not be able to send users to an APK hosted elsewhere.
+  static String _trustedReleaseUrl(String value) {
+    final uri = Uri.tryParse(value);
+    if (uri == null || uri.scheme != 'https' || uri.host != 'github.com') {
+      return _fallbackReleaseUrl;
+    }
+    return uri.toString();
+  }
 
   final http.Client? _client;
 
@@ -82,7 +97,7 @@ class UpdateService {
     http.Client? client,
     String? currentVersion,
   }) async {
-    final clientToUse = client ?? _client ?? http.Client();
+    final clientToUse = client ?? _client ?? PinnedHttpClient.create();
     final shouldClose = client == null && _client == null;
 
     try {
@@ -100,8 +115,9 @@ class UpdateService {
 
       final data = jsonDecode(response.body) as Map<String, dynamic>;
       final tagName = (data['tag_name'] as String?)?.trim() ?? '';
-      final releaseUrl = (data['html_url'] as String?)?.trim() ??
-          'https://github.com/adityagusain273/kriya-code/releases/latest';
+      final releaseUrl = _trustedReleaseUrl(
+        (data['html_url'] as String?)?.trim() ?? '',
+      );
 
       if (tagName.isEmpty) {
         return null;
@@ -145,7 +161,12 @@ class UpdateService {
           FilledButton(
             onPressed: () async {
               Navigator.of(ctx).pop();
-              final uri = Uri.parse(releaseUrl);
+              final uri = Uri.tryParse(releaseUrl);
+              if (uri == null ||
+                  uri.scheme != 'https' ||
+                  uri.host != 'github.com') {
+                return;
+              }
               try {
                 await launchUrl(uri, mode: LaunchMode.externalApplication);
               } catch (_) {

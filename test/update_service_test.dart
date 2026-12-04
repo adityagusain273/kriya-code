@@ -36,14 +36,16 @@ void main() {
   });
 
   group('UpdateService.checkForUpdates', () {
-    test('returns UpdateInfo with hasUpdate: true when release is newer', () async {
+    test('returns UpdateInfo with hasUpdate: true when release is newer',
+        () async {
       final mockClient = MockClient((request) async {
         expect(request.url.toString(), UpdateService.latestReleaseEndpoint);
         expect(request.headers['User-Agent'], 'Kriya-Editor');
         return http.Response(
           jsonEncode({
             'tag_name': 'v1.1.0',
-            'html_url': 'https://github.com/adityagusain273/kriya-code/releases/tag/v1.1.0',
+            'html_url':
+                'https://github.com/adityagusain273/kriya-code/releases/tag/v1.1.0',
           }),
           200,
         );
@@ -55,15 +57,18 @@ void main() {
       expect(info, isNotNull);
       expect(info!.hasUpdate, isTrue);
       expect(info.latestVersion, 'v1.1.0');
-      expect(info.releaseUrl, 'https://github.com/adityagusain273/kriya-code/releases/tag/v1.1.0');
+      expect(info.releaseUrl,
+          'https://github.com/adityagusain273/kriya-code/releases/tag/v1.1.0');
     });
 
-    test('returns UpdateInfo with hasUpdate: false when already up to date', () async {
+    test('returns UpdateInfo with hasUpdate: false when already up to date',
+        () async {
       final mockClient = MockClient((request) async {
         return http.Response(
           jsonEncode({
             'tag_name': 'v1.0.0+10',
-            'html_url': 'https://github.com/adityagusain273/kriya-code/releases/tag/v1.0.0+10',
+            'html_url':
+                'https://github.com/adityagusain273/kriya-code/releases/tag/v1.0.0+10',
           }),
           200,
         );
@@ -89,7 +94,8 @@ void main() {
   });
 
   group('UpdateService.showUpdateDialog', () {
-    testWidgets('shows lightweight update dialog with correct text and buttons', (tester) async {
+    testWidgets('shows lightweight update dialog with correct text and buttons',
+        (tester) async {
       await tester.pumpWidget(
         MaterialApp(
           home: Builder(
@@ -99,7 +105,8 @@ void main() {
                   onPressed: () {
                     const UpdateService().showUpdateDialog(
                       context,
-                      releaseUrl: 'https://github.com/advaiti/b_code/releases/latest',
+                      releaseUrl:
+                          'https://github.com/advaiti/b_code/releases/latest',
                       latestVersion: 'v1.1.0',
                     );
                   },
@@ -116,7 +123,8 @@ void main() {
 
       expect(find.text('Update Available'), findsOneWidget);
       expect(
-        find.text('New Kriya update available! Tap to download the latest compilers and fixes.'),
+        find.text(
+            'New Kriya update available! Tap to download the latest compilers and fixes.'),
         findsOneWidget,
       );
       expect(find.text('Later'), findsOneWidget);
@@ -125,6 +133,46 @@ void main() {
       await tester.tap(find.text('Later'));
       await tester.pumpAndSettle();
       expect(find.text('Update Available'), findsNothing);
+    });
+  });
+
+  group('UpdateService release URL trust', () {
+    test('keeps a GitHub release URL', () async {
+      final mockClient = MockClient((request) async {
+        return http.Response(
+          jsonEncode({
+            'tag_name': 'v1.0.1',
+            'html_url':
+                'https://github.com/adityagusain273/kriya-code/releases/tag/v1.0.1',
+          }),
+          200,
+        );
+      });
+
+      final info = await UpdateService(client: mockClient)
+          .checkForUpdates(currentVersion: '1.0.0+1');
+
+      expect(info?.releaseUrl, startsWith('https://github.com/'));
+    });
+
+    test('replaces a release URL that does not point at GitHub', () async {
+      final mockClient = MockClient((request) async {
+        return http.Response(
+          jsonEncode({
+            'tag_name': 'v1.0.1',
+            'html_url': 'https://evil.example/app.apk',
+          }),
+          200,
+        );
+      });
+
+      final info = await UpdateService(client: mockClient)
+          .checkForUpdates(currentVersion: '1.0.0+1');
+
+      expect(
+        info?.releaseUrl,
+        'https://github.com/adityagusain273/kriya-code/releases/latest',
+      );
     });
   });
 }

@@ -62,7 +62,7 @@ class GitService {
   /// shell, so only https is allowed at this boundary.
   static bool isAllowedCloneUrl(String url) {
     final uri = Uri.tryParse(url);
-    return uri != null && uri.scheme == 'https';
+    return uri != null && uri.scheme == 'https' && uri.host.isNotEmpty;
   }
 
   Future<Result<Repository>> clone({
@@ -132,7 +132,8 @@ class GitService {
       index.write();
       final treeOid = index.writeTree();
       final tree = Tree.lookup(repo: repo, oid: treeOid);
-      final signature = Signature.create(name: identity.name, email: identity.email);
+      final signature =
+          Signature.create(name: identity.name, email: identity.email);
       var parents = <Commit>[];
       try {
         final head = repo.head;
@@ -245,7 +246,8 @@ class GitService {
       if (remoteOid == null) {
         // Must not fall through to a reset here: resetting to a missing target
         // discarded the local branch outright.
-        return Err('The remote branch $branch does not exist. Nothing was changed.');
+        return Err(
+            'The remote branch $branch does not exist. Nothing was changed.');
       }
 
       // Fast-forward only. `reset --hard` is safe when the local branch has
