@@ -64,6 +64,12 @@
 -keep class dev.fluttercommunity.plus.device_info.** { *; }
 
 # ---------------------------------------------------------------------------
+# Room / WorkManager (brought in by google_mobile_ads)
+# ---------------------------------------------------------------------------
+-keep class * extends androidx.room.RoomDatabase { *; }
+-keep class androidx.work.impl.WorkDatabase_Impl { *; }
+
+# ---------------------------------------------------------------------------
 # Log reduction
 # ---------------------------------------------------------------------------
 # Keep warnings and errors: the exec sandbox and the runtime downloader log
