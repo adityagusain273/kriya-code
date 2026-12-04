@@ -181,12 +181,12 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('KRIYA PRO'), findsOneWidget);
-      expect(find.text('Pro Semester Pass (₹49 / 6 Months)'), findsOneWidget);
-      expect(find.text('Free Forever (Student Guarantee)'), findsOneWidget);
+      expect(find.text('Kriya Pro Pass (₹49 / 6 Months)'), findsOneWidget);
+      expect(find.text('Free Forever'), findsOneWidget);
       expect(find.text('⚡ 100% Zero Ads across the entire app'), findsOneWidget);
       expect(find.text('All Languages: C, C++, Python, Java, Web'), findsOneWidget);
       expect(find.text('₹49 / 6 MONTHS'), findsOneWidget);
-      expect(find.text('The Semester Pass (~₹8/month)'), findsOneWidget);
+      expect(find.text('6-Month Pro Pass (~₹8/month)'), findsOneWidget);
       expect(find.text('Scan QR Code & Pay ₹49'), findsOneWidget);
       expect(find.text('Enter License Key'), findsOneWidget);
 
@@ -301,8 +301,8 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      await tester.scrollUntilVisible(find.text('Kriya Pro Active (Semester Pass)'), 100);
-      expect(find.text('Kriya Pro Active (Semester Pass)'), findsOneWidget);
+      await tester.scrollUntilVisible(find.text('Kriya Pro Active (6-Month Pass)'), 100);
+      expect(find.text('Kriya Pro Active (6-Month Pass)'), findsOneWidget);
     });
   });
 
@@ -585,7 +585,7 @@ void main() {
         find.textContaining('expires in 5 days'),
         findsOneWidget,
       );
-      expect(find.text('Renew Semester Pass (₹49)'), findsOneWidget);
+      expect(find.text('Renew Pro Pass (₹49)'), findsOneWidget);
     });
   });
 }

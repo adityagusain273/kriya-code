@@ -548,12 +548,12 @@ class _SettingsPageState extends State<SettingsPage> {
               final expiry = isPro ? entitlements?.proExpiryDate : null;
               final daysLeft = expiry?.difference(entitlements!.effectiveNow).inDays;
               final subtitleText = !isPro
-                  ? '₹49 / 6 Months (Semester Pass) — Ad-free & all runtimes unlocked'
+                  ? '₹49 / 6 Months — Ad-free & all runtimes unlocked'
                   : (daysLeft != null && daysLeft <= 14)
                       ? (daysLeft <= 0
-                          ? 'Semester Pass expires today — Tap to renew'
-                          : 'Semester Pass expires in $daysLeft day${daysLeft == 1 ? '' : 's'} — Tap to renew')
-                      : 'Semester Pass Active ⚡';
+                          ? 'Pro Pass expires today — Tap to renew'
+                          : 'Pro Pass expires in $daysLeft day${daysLeft == 1 ? '' : 's'} — Tap to renew')
+                      : 'Pro Pass Active ⚡';
               return ListTile(
                 leading: const Icon(Icons.bolt_rounded, color: Color(0xFF00E676)),
                 title: const Text('Kriya Pro'),

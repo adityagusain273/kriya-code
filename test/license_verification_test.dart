@@ -87,7 +87,7 @@ void main() {
       expect(res.expiryDate, expiryDate);
       expect(
         res.errorMessage,
-        'Your 6-Month Semester Pass expired on $formattedDate. Renew to continue enjoying Pro features.',
+        'Your 6-Month Pro Pass expired on $formattedDate. Renew to continue enjoying Pro features.',
       );
     });
 

@@ -171,13 +171,13 @@ Future<String> _getProActiveTitle() async {
         final payload = utf8.decode(payloadBytes);
         final components = payload.split(':');
         if (components.length >= 3 && components[2].isNotEmpty) {
-          return 'Kriya Pro Active (Semester Pass)';
+          return 'Kriya Pro Active (6-Month Pass)';
         }
         return 'Kriya Pro Active (Lifetime Pass)';
       }
     }
   } catch (_) {}
-  return 'Kriya Pro Active (Semester Pass)';
+  return 'Kriya Pro Active (6-Month Pass)';
 }
 
 class ProPaywallSheet extends StatefulWidget {
@@ -318,7 +318,7 @@ class _ProPaywallSheetState extends State<ProPaywallSheet> {
               ),
               const SizedBox(height: 6),
               Text(
-                'The Semester Pass for mobile coding with zero ads, unlimited cloud builds, and instant compiler downloads.',
+                'Go Pro for mobile coding with zero ads, unlimited cloud builds, and instant compiler downloads.',
                 textAlign: TextAlign.center,
                 style: theme.textTheme.bodyMedium?.copyWith(
                   color: Colors.white70,
@@ -353,7 +353,7 @@ class _ProPaywallSheetState extends State<ProPaywallSheet> {
                           ),
                         ),
                         Text(
-                          'The Semester Pass (~₹8/month)',
+                          '6-Month Pro Pass (~₹8/month)',
                           style: TextStyle(
                             color: Colors.white.withValues(alpha: 0.6),
                             fontSize: 11,
@@ -368,7 +368,7 @@ class _ProPaywallSheetState extends State<ProPaywallSheet> {
                         borderRadius: BorderRadius.circular(8),
                       ),
                       child: const Text(
-                        'SEMESTER PASS',
+                        'PRO PASS',
                         style: TextStyle(
                           color: Color(0xFF00E676),
                           fontSize: 10,
@@ -384,7 +384,7 @@ class _ProPaywallSheetState extends State<ProPaywallSheet> {
                 FutureBuilder<String>(
                   future: _proTitleFuture,
                   builder: (context, snapshot) {
-                    final title = snapshot.data ?? 'Kriya Pro Active (Semester Pass)';
+                    final title = snapshot.data ?? 'Kriya Pro Active (6-Month Pass)';
                     return Container(
                       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
                       decoration: BoxDecoration(
@@ -418,8 +418,8 @@ class _ProPaywallSheetState extends State<ProPaywallSheet> {
                     final daysLeft = expiry.difference(now).inDays;
                     if (daysLeft > 14) return const SizedBox.shrink();
                     final label = daysLeft <= 0
-                        ? 'Your Semester Pass expires today. Renew now to stay ad-free.'
-                        : 'Your Semester Pass expires in $daysLeft day${daysLeft == 1 ? '' : 's'}. Renew early to stay ad-free.';
+                        ? 'Your Pro Pass expires today. Renew now to stay ad-free.'
+                        : 'Your Pro Pass expires in $daysLeft day${daysLeft == 1 ? '' : 's'}. Renew early to stay ad-free.';
                     return Padding(
                       padding: const EdgeInsets.only(top: 10),
                       child: Column(
@@ -458,7 +458,7 @@ class _ProPaywallSheetState extends State<ProPaywallSheet> {
                           const SizedBox(height: 10),
                           FilledButton.icon(
                             icon: const Icon(Icons.qr_code_2_rounded, size: 20),
-                            label: const Text('Renew Semester Pass (₹49)'),
+                            label: const Text('Renew Pro Pass (₹49)'),
                             style: FilledButton.styleFrom(
                               backgroundColor: const Color(0xFF00E676),
                               foregroundColor: Colors.black,
@@ -648,7 +648,7 @@ class UpiScanPaySheet extends StatelessWidget {
     Haptics.light();
     final deviceId = await DeviceIdProvider.getDeviceId();
     final message = Uri.encodeComponent(
-      'Hi Aditya, I paid ₹49 for Kriya Pro (6-Month Semester Pass).\n'
+      'Hi Aditya, I paid ₹49 for Kriya Pro (6-Month Pass).\n'
       '- UPI UTR: [paste your 12-digit UTR here]\n'
       '- Device ID: $deviceId',
     );
@@ -1050,7 +1050,7 @@ class _FeatureMatrix extends StatelessWidget {
                   const SizedBox(width: 6),
                   const Expanded(
                     child: Text(
-                      'Pro Semester Pass (₹49 / 6 Months)',
+                      'Kriya Pro Pass (₹49 / 6 Months)',
                       style: TextStyle(
                         color: Colors.white,
                         fontWeight: FontWeight.bold,
@@ -1103,7 +1103,7 @@ class _FeatureMatrix extends StatelessWidget {
                   const SizedBox(width: 6),
                   const Expanded(
                     child: Text(
-                      'Free Forever (Student Guarantee)',
+                      'Free Forever',
                       style: TextStyle(
                         color: Colors.white,
                         fontWeight: FontWeight.bold,

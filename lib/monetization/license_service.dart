@@ -168,7 +168,7 @@ class LicenseVerifier {
             isValid: false,
             deviceId: boundId,
             errorMessage:
-                'Your 6-Month Semester Pass expired on ${expiryDate.toLocal().toString().split(" ")[0]}. Renew to continue enjoying Pro features.',
+                'Your 6-Month Pro Pass expired on ${expiryDate.toLocal().toString().split(" ")[0]}. Renew to continue enjoying Pro features.',
             expiryDate: expiryDate,
           );
         }

@@ -45,9 +45,9 @@ void main() {
     // Verify Third-Party Licenses tile
     expect(find.text('Third-Party Licenses'), findsOneWidget);
 
-    // Verify Pro Semester Pass copy when free
+    // Verify Pro Pass copy when free
     expect(
-      find.text('₹49 / 6 Months (Semester Pass) — Ad-free & all runtimes unlocked'),
+      find.text('₹49 / 6 Months — Ad-free & all runtimes unlocked'),
       findsOneWidget,
     );
 
@@ -68,7 +68,7 @@ void main() {
     expect(find.text('Kriya'), findsAtLeast(1));
   });
 
-  testWidgets('SettingsPage Pro subtitle reflects Semester Pass Active ⚡ when pro is active',
+  testWidgets('SettingsPage Pro subtitle reflects Pro Pass Active ⚡ when pro is active',
       (tester) async {
     tester.view.physicalSize = const Size(800, 2000);
     tester.view.devicePixelRatio = 1.0;
@@ -94,7 +94,7 @@ void main() {
     await tester.tap(find.text('About'));
     await tester.pumpAndSettle();
 
-    expect(find.text('Semester Pass Active ⚡'), findsOneWidget);
+    expect(find.text('Pro Pass Active ⚡'), findsOneWidget);
     expect(find.text('ACTIVE'), findsOneWidget);
   });
 

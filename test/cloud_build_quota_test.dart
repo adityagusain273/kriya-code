@@ -267,7 +267,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('KRIYA PRO'), findsOneWidget);
-      expect(find.text('Pro Semester Pass (₹49 / 6 Months)'), findsOneWidget);
+      expect(find.text('Kriya Pro Pass (₹49 / 6 Months)'), findsOneWidget);
       expect(dispatchCount, 0);
 
       await tester.pumpWidget(const SizedBox());
