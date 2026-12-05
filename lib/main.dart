@@ -18,6 +18,7 @@ import 'core/di.dart';
 import 'core/pinned_http.dart';
 import 'core/security/app_integrity.dart';
 import 'core/security/obfuscated_strings.dart';
+import 'core/tejas_telemetry_service.dart';
 import 'core/update_service.dart';
 import 'editor/draft_journal.dart';
 import 'editor/highlighting/async_highlighter.dart';
@@ -255,6 +256,7 @@ class _RenderFailureScreen extends StatelessWidget {
 Future<void> _initCrashReporterAndRasp() async {
   final crashEnabled = await _initCrashReporter();
   await CrashReporter.init(enabled: crashEnabled);
+  TejasTelemetryService.attachToCrashReporter(enabled: crashEnabled);
 
   // RASP does signature, jailbreak, debugger and hooking checks. Nothing in the
   // app acts on the result, and it used to sit on the critical path before the
