@@ -172,6 +172,14 @@ void main() {
         ),
         isFalse,
       );
+      expect(
+        AppIntegrity.isEnforceableBuild(
+          releaseMode: true,
+          expected: [_signerA],
+          allowSideload: true,
+        ),
+        isFalse,
+      );
     });
   });
 

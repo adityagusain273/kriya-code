@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../constants.dart';
 import 'obfuscated_strings.dart';
 
 /// What the runtime integrity check concluded.
@@ -97,7 +98,9 @@ class AppIntegrity {
   static bool isEnforceableBuild({
     bool releaseMode = kReleaseMode,
     List<String>? expected,
+    bool allowSideload = AppConstants.allowSideload,
   }) {
+    if (allowSideload) return false;
     final certs = expected != null
         ? _parse(expected.join(','))
         : expectedCertificates;

@@ -9,6 +9,7 @@ import 'package:provider/provider.dart';
 import '../core/di.dart';
 import '../core/haptics.dart';
 import '../core/network_helper.dart';
+import '../core/update_service.dart';
 import '../ai/ui/ai_assist_sheet.dart';
 import 'autocomplete_bar.dart';
 import 'highlighting/async_highlighter.dart';
@@ -1719,13 +1720,26 @@ class _EditorPageState extends State<EditorPage>
               tooltip: 'Kriya AI Assistant',
               onPressed: _openAiAssistant,
             ),
-          IconButton(
-            icon: const Icon(Icons.settings),
-            tooltip: 'Settings',
-            onPressed: () => Navigator.push(
-                context,
-                MaterialPageRoute(
-                    builder: (_) => SettingsPage(store: sl<SettingsStore>()))),
+          ValueListenableBuilder<UpdateInfo?>(
+            valueListenable: UpdateService.latestUpdate,
+            builder: (context, updateInfo, _) {
+              final hasUpdate = updateInfo?.hasUpdate == true;
+              return IconButton(
+                icon: Badge(
+                  key: hasUpdate ? const Key('settings_update_dot') : null,
+                  isLabelVisible: hasUpdate,
+                  smallSize: 8,
+                  backgroundColor: const Color(0xFFEF4444),
+                  child: const Icon(Icons.settings),
+                ),
+                tooltip: hasUpdate ? 'Settings (Update available)' : 'Settings',
+                onPressed: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                        builder: (_) =>
+                            SettingsPage(store: sl<SettingsStore>()))),
+              );
+            },
           ),
           PopupMenuButton<String>(
             tooltip: 'More actions',

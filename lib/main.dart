@@ -18,6 +18,7 @@ import 'core/di.dart';
 import 'core/pinned_http.dart';
 import 'core/security/app_integrity.dart';
 import 'core/security/obfuscated_strings.dart';
+import 'core/update_service.dart';
 import 'editor/draft_journal.dart';
 import 'editor/highlighting/async_highlighter.dart';
 import 'editor/highlighting/highlight_engine.dart';
@@ -592,6 +593,8 @@ Future<void> _finishBootstrap() async {
   } catch (e) {
     debugPrint('Extension loading failed: $e');
   }
+
+  unawaited(const UpdateService().checkForUpdates().catchError((_) => null));
 }
 
 Future<void> _execSelfTest(String workspaceRoot) async {

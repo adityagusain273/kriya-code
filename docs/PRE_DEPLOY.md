@@ -89,9 +89,10 @@ run and output `Hello from B Code!` in the console panel).*
 - A hosted HTTPS URL for the policy (live at
   `https://adityagusain273.github.io/b-code/privacy_policy.html`) and a support
   email that someone reads.
-- Data-safety answers that match the code: files stay on device, GitHub token
-  is stored encrypted, no analytics, no ads, network used only for the user's
-  own GitHub and runtime downloads.
+- Data-safety answers that match the code: see `store/data_safety.md` (files
+  stay on device, GitHub token & BYOK AI keys are stored encrypted, no automatic
+  crash upload, AdMob + UMP consent on free tier, and `LicenseStatusService`
+  revocation check).
 - Screenshots that show the three claims in order: edit → run → GitHub.
 - The content rating must account for the terminal and GitHub capabilities.
 - The 16 KB page-size situation in `store/16kb.md` is launch debt: the first

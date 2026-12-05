@@ -732,44 +732,46 @@ class UpiScanPaySheet extends StatelessWidget {
               ),
               const SizedBox(height: 12),
               // Single-Device Instruction Box
-              Container(
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: const Color(0xFF1F293D),
-                  borderRadius: BorderRadius.circular(14),
-                  border: Border.all(
-                    color: const Color(0xFF4FC3F7).withValues(alpha: 0.3),
+              if (!AppConstants.storeCompliant) ...[
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF1F293D),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(
+                      color: const Color(0xFF4FC3F7).withValues(alpha: 0.3),
+                    ),
+                  ),
+                  child: const Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Icon(Icons.smartphone_rounded, color: Color(0xFF4FC3F7), size: 16),
+                          SizedBox(width: 6),
+                          Text(
+                            'Paying on this phone? (No 2nd phone needed)',
+                            style: TextStyle(
+                              color: Color(0xFF4FC3F7),
+                              fontWeight: FontWeight.bold,
+                              fontSize: 12,
+                            ),
+                          ),
+                        ],
+                      ),
+                      SizedBox(height: 6),
+                      Text(
+                        '1. Pay ₹49 using QR or "Copy UPI ID" below.\n'
+                        '2. Tap "Send UTR & Device ID via Telegram".\n'
+                        '3. Aditya verifies and sends your key on Telegram.\n'
+                        '4. Tap "Enter License Key & Unlock Pro" to activate.',
+                        style: TextStyle(color: Colors.white70, fontSize: 11, height: 1.4),
+                      ),
+                    ],
                   ),
                 ),
-                child: const Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Icon(Icons.smartphone_rounded, color: Color(0xFF4FC3F7), size: 16),
-                        SizedBox(width: 6),
-                        Text(
-                          'Paying on this phone? (No 2nd phone needed)',
-                          style: TextStyle(
-                            color: Color(0xFF4FC3F7),
-                            fontWeight: FontWeight.bold,
-                            fontSize: 12,
-                          ),
-                        ),
-                      ],
-                    ),
-                    SizedBox(height: 6),
-                    Text(
-                      '1. Pay ₹49 using QR or "Copy UPI ID" below.\n'
-                      '2. Tap "Send UTR & Device ID via Telegram".\n'
-                      '3. Aditya verifies and sends your key on Telegram.\n'
-                      '4. Tap "Enter License Key & Unlock Pro" to activate.',
-                      style: TextStyle(color: Colors.white70, fontSize: 11, height: 1.4),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 12),
+                const SizedBox(height: 12),
+              ],
               FutureBuilder<String>(
                 future: DeviceIdProvider.getDeviceId(),
                 builder: (context, snapshot) {
@@ -833,148 +835,150 @@ class UpiScanPaySheet extends StatelessWidget {
                 },
               ),
               const SizedBox(height: 14),
-              // QR Card
-              Container(
-                padding: const EdgeInsets.all(14),
-                decoration: BoxDecoration(
-                  color: const Color(0xFF161B22),
-                  borderRadius: BorderRadius.circular(20),
-                  border: Border.all(
-                    color: const Color(0xFF00E676).withValues(alpha: 0.35),
-                  ),
-                ),
-                child: Column(
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.all(10),
-                      decoration: BoxDecoration(
-                        color: Colors.white,
-                        borderRadius: BorderRadius.circular(14),
-                        boxShadow: [
-                          BoxShadow(
-                            color: Colors.black.withValues(alpha: 0.3),
-                            blurRadius: 8,
-                          ),
-                        ],
-                      ),
-                      child: ClipRRect(
-                        borderRadius: BorderRadius.circular(6),
-                        child: Image.asset(
-                          'assets/images/pro_qr.png',
-                          width: 160,
-                          height: 160,
-                          fit: BoxFit.contain,
-                          semanticLabel: 'Kriya Pro UPI payment QR code',
-                        ),
-                      ),
+              if (!AppConstants.storeCompliant) ...[
+                // QR Card
+                Container(
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF161B22),
+                    borderRadius: BorderRadius.circular(20),
+                    border: Border.all(
+                      color: const Color(0xFF00E676).withValues(alpha: 0.35),
                     ),
-                    const SizedBox(height: 10),
-                    InkWell(
-                      onTap: () => _copyUpiId(context),
-                      borderRadius: BorderRadius.circular(10),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                  ),
+                  child: Column(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.all(10),
                         decoration: BoxDecoration(
-                          color: const Color(0xFF21262D),
-                          borderRadius: BorderRadius.circular(10),
-                          border: Border.all(color: const Color(0xFF30363D)),
-                        ),
-                        child: const Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Text(
-                              'UPI: ${AppConstants.proUpiId}',
-                              style: TextStyle(
-                                color: Colors.white70,
-                                fontSize: 12,
-                                fontFamily: 'monospace',
-                                fontWeight: FontWeight.w600,
-                              ),
+                          color: Colors.white,
+                          borderRadius: BorderRadius.circular(14),
+                          boxShadow: [
+                            BoxShadow(
+                              color: Colors.black.withValues(alpha: 0.3),
+                              blurRadius: 8,
                             ),
-                            SizedBox(width: 6),
-                            Icon(Icons.copy_rounded, size: 14, color: Color(0xFF00E676)),
                           ],
                         ),
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(6),
+                          child: Image.asset(
+                            'assets/images/pro_qr.png',
+                            width: 160,
+                            height: 160,
+                            fit: BoxFit.contain,
+                            semanticLabel: 'Kriya Pro UPI payment QR code',
+                          ),
+                        ),
                       ),
-                    ),
-                    const SizedBox(height: 8),
-                    const Text(
-                      'Or scan using another device camera',
-                      style: TextStyle(color: Colors.white54, fontSize: 11),
-                    ),
-                    const SizedBox(height: 8),
-                    const Wrap(
-                      alignment: WrapAlignment.center,
-                      spacing: 6,
-                      runSpacing: 4,
-                      children: [
-                        _UpiBadge('Google Pay'),
-                        _UpiBadge('PhonePe'),
-                        _UpiBadge('Paytm'),
-                        _UpiBadge('BHIM'),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 12),
-              // Reassurance note
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                decoration: BoxDecoration(
-                  color: Colors.white.withValues(alpha: 0.04),
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: const Row(
-                  children: [
-                    Icon(Icons.shield_outlined, color: Colors.white54, size: 16),
-                    SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        'Safe to switch apps. Switched or reset your phone? Email adityagusain273@gmail.com with your UTR & new Device ID to transfer.',
-                        style: TextStyle(color: Colors.white60, fontSize: 11),
+                      const SizedBox(height: 10),
+                      InkWell(
+                        onTap: () => _copyUpiId(context),
+                        borderRadius: BorderRadius.circular(10),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF21262D),
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(color: const Color(0xFF30363D)),
+                          ),
+                          child: const Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                'UPI: ${AppConstants.proUpiId}',
+                                style: TextStyle(
+                                  color: Colors.white70,
+                                  fontSize: 12,
+                                  fontFamily: 'monospace',
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                              SizedBox(width: 6),
+                              Icon(Icons.copy_rounded, size: 14, color: Color(0xFF00E676)),
+                            ],
+                          ),
+                        ),
                       ),
+                      const SizedBox(height: 8),
+                      const Text(
+                        'Or scan using another device camera',
+                        style: TextStyle(color: Colors.white54, fontSize: 11),
+                      ),
+                      const SizedBox(height: 8),
+                      const Wrap(
+                        alignment: WrapAlignment.center,
+                        spacing: 6,
+                        runSpacing: 4,
+                        children: [
+                          _UpiBadge('Google Pay'),
+                          _UpiBadge('PhonePe'),
+                          _UpiBadge('Paytm'),
+                          _UpiBadge('BHIM'),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 12),
+                // Reassurance note
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: Colors.white.withValues(alpha: 0.04),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: const Row(
+                    children: [
+                      Icon(Icons.shield_outlined, color: Colors.white54, size: 16),
+                      SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Safe to switch apps. Switched or reset your phone? Email adityagusain273@gmail.com with your UTR & new Device ID to transfer.',
+                          style: TextStyle(color: Colors.white60, fontSize: 11),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 14),
+                FilledButton.icon(
+                  icon: const Icon(Icons.copy_rounded, size: 18),
+                  label: const Text('Copy UPI ID'),
+                  style: FilledButton.styleFrom(
+                    backgroundColor: const Color(0xFF4FC3F7),
+                    foregroundColor: Colors.black,
+                    minimumSize: const Size.fromHeight(48),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14),
                     ),
-                  ],
+                    textStyle: const TextStyle(
+                      fontWeight: FontWeight.bold,
+                      fontSize: 15,
+                    ),
+                  ),
+                  onPressed: () => _copyUpiId(context),
                 ),
-              ),
-              const SizedBox(height: 14),
-              FilledButton.icon(
-                icon: const Icon(Icons.copy_rounded, size: 18),
-                label: const Text('Copy UPI ID'),
-                style: FilledButton.styleFrom(
-                  backgroundColor: const Color(0xFF4FC3F7),
-                  foregroundColor: Colors.black,
-                  minimumSize: const Size.fromHeight(48),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(14),
+                const SizedBox(height: 10),
+                FilledButton.icon(
+                  icon: const Icon(Icons.send_rounded, size: 18),
+                  label: const Text('Send UTR & Device ID via Telegram'),
+                  style: FilledButton.styleFrom(
+                    backgroundColor: const Color(0xFF229ED9),
+                    foregroundColor: Colors.white,
+                    minimumSize: const Size.fromHeight(48),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    textStyle: const TextStyle(
+                      fontWeight: FontWeight.bold,
+                      fontSize: 14,
+                    ),
                   ),
-                  textStyle: const TextStyle(
-                    fontWeight: FontWeight.bold,
-                    fontSize: 15,
-                  ),
+                  onPressed: () => _openTelegram(context),
                 ),
-                onPressed: () => _copyUpiId(context),
-              ),
-              const SizedBox(height: 10),
-              FilledButton.icon(
-                icon: const Icon(Icons.send_rounded, size: 18),
-                label: const Text('Send UTR & Device ID via Telegram'),
-                style: FilledButton.styleFrom(
-                  backgroundColor: const Color(0xFF229ED9),
-                  foregroundColor: Colors.white,
-                  minimumSize: const Size.fromHeight(48),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(14),
-                  ),
-                  textStyle: const TextStyle(
-                    fontWeight: FontWeight.bold,
-                    fontSize: 14,
-                  ),
-                ),
-                onPressed: () => _openTelegram(context),
-              ),
-              const SizedBox(height: 10),
+                const SizedBox(height: 10),
+              ],
               FilledButton.icon(
                 icon: const Icon(Icons.key_rounded, size: 18),
                 label: const Text('Enter License Key & Unlock Pro'),

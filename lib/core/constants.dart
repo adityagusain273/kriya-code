@@ -34,6 +34,10 @@ class AppConstants {
   /// Set with `--dart-define=ALLOW_SIDELOAD=true`.
   static const allowSideload = bool.fromEnvironment('ALLOW_SIDELOAD');
 
+  /// When true, external UPI/Telegram purchase UI is hidden for mainstream app stores.
+  /// Set with `--dart-define=STORE_COMPLIANT=true`.
+  static const storeCompliant = bool.fromEnvironment('STORE_COMPLIANT');
+
   static const execChannel = 'bcode.exec';
   static const termuxChannel = 'bcode.termux';
   static const safChannel = 'bcode.saf';
@@ -46,9 +50,9 @@ class AppConstants {
   static const posixBashPath = '/bin/bash';
 
   static const supportDevName = 'Aditya';
-  static const supportUpiId = 'bakadev@upi';
+  static const supportUpiId = 'aditya.984@upi';
   static const proPriceInr = 49;
-  static const proUpiId = 'bakadev@upi';
+  static const proUpiId = 'aditya.984@upi';
   static const proPayeeName = 'Aditya';
   static const proTelegramUsername = 'kriya_pro_bot';
 }

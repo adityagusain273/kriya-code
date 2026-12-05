@@ -127,7 +127,14 @@ jobs:
             echo "::error::Could not read the signing certificate fingerprint."
             exit 1
           fi
-          echo "BCODE_CERT_SHA256=$fingerprint" >> "$GITHUB_ENV"
+          store_certs="${{ secrets.BCODE_STORE_CERT_SHA256 }}"
+          if [ -n "$store_certs" ]; then
+            echo "BCODE_CERT_SHA256=$fingerprint,$store_certs" >> "$GITHUB_ENV"
+            echo "BCODE_STORE_ALLOW_SIDELOAD=false" >> "$GITHUB_ENV"
+          else
+            echo "BCODE_CERT_SHA256=$fingerprint" >> "$GITHUB_ENV"
+            echo "BCODE_STORE_ALLOW_SIDELOAD=true" >> "$GITHUB_ENV"
+          fi
 
       # APK first: it is the sideload/test artifact. The bundle's post-build
       # strip check is stricter, and its failure must not hide the APK.
@@ -155,14 +162,16 @@ jobs:
             --dart-define=GITHUB_CLIENT_ID=${{ secrets.BCODE_CLIENT_ID }} \
             --dart-define=BCODE_CERT_SHA256=$BCODE_CERT_SHA256
 
-      - name: Build app bundle (Play)
+      - name: Build app bundle (Play / Store)
         if: ${{ env.HAS_SECRETS == 'true' }}
         run: |
           flutter build appbundle --release \
             --obfuscate \
             --split-debug-info=build/symbols \
             --dart-define=GITHUB_CLIENT_ID=${{ secrets.BCODE_CLIENT_ID }} \
-            --dart-define=BCODE_CERT_SHA256=$BCODE_CERT_SHA256
+            --dart-define=BCODE_CERT_SHA256=$BCODE_CERT_SHA256 \
+            --dart-define=ALLOW_SIDELOAD=$BCODE_STORE_ALLOW_SIDELOAD \
+            --dart-define=STORE_COMPLIANT=true
 
       - name: Diagnose bundle strip verification
         if: ${{ always() && env.HAS_SECRETS == 'true' }}

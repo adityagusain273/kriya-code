@@ -1,9 +1,12 @@
 import 'dart:convert';
 import 'package:kriya_code/core/update_service.dart';
+import 'package:kriya_code/settings/settings_page.dart';
+import 'package:kriya_code/settings/settings_store.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -172,6 +175,82 @@ void main() {
       expect(
         info?.releaseUrl,
         'https://github.com/adityagusain273/kriya-code/releases/latest',
+      );
+    });
+  });
+
+  group('UpdateService.latestUpdate notifier & SettingsPage badges', () {
+    tearDown(() {
+      UpdateService.latestUpdate.value = null;
+    });
+
+    test('checkForUpdates updates UpdateService.latestUpdate', () async {
+      final mockClient = MockClient((request) async {
+        return http.Response(
+          jsonEncode({
+            'tag_name': 'v2.0.0',
+            'html_url':
+                'https://github.com/adityagusain273/kriya-code/releases/tag/v2.0.0',
+          }),
+          200,
+        );
+      });
+
+      await UpdateService(client: mockClient)
+          .checkForUpdates(currentVersion: '1.0.0');
+
+      expect(UpdateService.latestUpdate.value?.hasUpdate, isTrue);
+      expect(UpdateService.latestUpdate.value?.latestVersion, 'v2.0.0');
+    });
+
+    testWidgets(
+        'SettingsPage shows update dots in About tab and Check for Updates tile when update is available',
+        (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      final store = SettingsStore(prefs);
+
+      UpdateService.latestUpdate.value = const UpdateInfo(
+        hasUpdate: false,
+        currentVersion: '1.0.0',
+        latestVersion: '1.0.0',
+        releaseUrl:
+            'https://github.com/adityagusain273/kriya-code/releases/latest',
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SettingsPage(store: store),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(find.byKey(const Key('about_update_dot')), findsNothing);
+      expect(find.byKey(const Key('check_update_dot')), findsNothing);
+
+      UpdateService.latestUpdate.value = const UpdateInfo(
+        hasUpdate: true,
+        currentVersion: '1.0.0',
+        latestVersion: 'v1.1.0',
+        releaseUrl:
+            'https://github.com/adityagusain273/kriya-code/releases/tag/v1.1.0',
+      );
+      await tester.pump();
+
+      // About tab shows the red dot
+      expect(find.byKey(const Key('about_update_dot')), findsOneWidget);
+
+      await tester.tap(find.text('About'));
+      await tester.pumpAndSettle();
+
+      // Both About tab and Check for Updates tile show the red dot
+      expect(find.byKey(const Key('about_update_dot')), findsOneWidget);
+      expect(find.byKey(const Key('check_update_dot')), findsOneWidget);
+      expect(
+        find.text('Update v1.1.0 available — tap to update'),
+        findsOneWidget,
       );
     });
   });

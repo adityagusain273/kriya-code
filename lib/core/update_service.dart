@@ -21,6 +21,9 @@ class UpdateInfo {
 }
 
 class UpdateService {
+  static final ValueNotifier<UpdateInfo?> latestUpdate =
+      ValueNotifier<UpdateInfo?>(null);
+
   static const String latestReleaseEndpoint =
       'https://api.github.com/repos/adityagusain273/kriya-code/releases/latest';
 
@@ -126,12 +129,14 @@ class UpdateService {
       final curVer = currentVersion ?? await getCurrentVersion();
       final hasUpdate = isNewerVersion(curVer, tagName);
 
-      return UpdateInfo(
+      final info = UpdateInfo(
         hasUpdate: hasUpdate,
         currentVersion: curVer,
         latestVersion: tagName,
         releaseUrl: releaseUrl,
       );
+      latestUpdate.value = info;
+      return info;
     } catch (_) {
       return null;
     } finally {

@@ -132,15 +132,46 @@ class _SettingsPageState extends State<SettingsPage> {
       child: Scaffold(
         appBar: AppBar(
           title: const Text('Settings'),
-          bottom: const TabBar(
-            isScrollable: true,
-            tabAlignment: TabAlignment.start,
-            tabs: [
-              Tab(text: 'Editor'),
-              Tab(text: 'Appearance'),
-              Tab(text: 'Git & runs'),
-              Tab(text: 'About'),
-            ],
+          bottom: PreferredSize(
+            preferredSize: const Size.fromHeight(kTextTabBarHeight),
+            child: ValueListenableBuilder<UpdateInfo?>(
+              valueListenable: UpdateService.latestUpdate,
+              builder: (context, updateInfo, _) {
+                final hasUpdate = updateInfo?.hasUpdate == true;
+                return TabBar(
+                  isScrollable: true,
+                  tabAlignment: TabAlignment.start,
+                  tabs: [
+                    const Tab(text: 'Editor'),
+                    const Tab(text: 'Appearance'),
+                    const Tab(text: 'Git & runs'),
+                    Tab(
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Text('About'),
+                          if (hasUpdate) ...[
+                            const SizedBox(width: 6),
+                            Semantics(
+                              label: 'Update available',
+                              child: Container(
+                                key: const Key('about_update_dot'),
+                                width: 8,
+                                height: 8,
+                                decoration: const BoxDecoration(
+                                  color: Color(0xFFEF4444),
+                                  shape: BoxShape.circle,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ],
+                );
+              },
+            ),
           ),
         ),
         body: TabBarView(
@@ -508,11 +539,35 @@ class _SettingsPageState extends State<SettingsPage> {
               'Version ${_version.isEmpty ? '' : _version.split('+').first} · $_packageName',
             ),
           ),
-          ListTile(
-            leading: const Icon(Icons.system_update_alt_rounded),
-            title: const Text('Check for Updates'),
-            subtitle: const Text('Check GitHub for latest release'),
-            onTap: () => const UpdateService().checkAndPrompt(context),
+          ValueListenableBuilder<UpdateInfo?>(
+            valueListenable: UpdateService.latestUpdate,
+            builder: (context, updateInfo, _) {
+              final hasUpdate = updateInfo?.hasUpdate == true;
+              return ListTile(
+                leading: const Icon(Icons.system_update_alt_rounded),
+                title: const Text('Check for Updates'),
+                subtitle: Text(
+                  hasUpdate
+                      ? 'Update ${updateInfo!.latestVersion} available — tap to update'
+                      : 'Check GitHub for latest release',
+                ),
+                trailing: hasUpdate
+                    ? Semantics(
+                        label: 'Update available',
+                        child: Container(
+                          key: const Key('check_update_dot'),
+                          width: 9,
+                          height: 9,
+                          decoration: const BoxDecoration(
+                            color: Color(0xFFEF4444),
+                            shape: BoxShape.circle,
+                          ),
+                        ),
+                      )
+                    : null,
+                onTap: () => const UpdateService().checkAndPrompt(context),
+              );
+            },
           ),
           ListTile(
             leading: const Icon(Icons.description_outlined),
