@@ -2,6 +2,11 @@ name: Android CI — analyze, test, signed build
 
 on:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Optional tag to publish a GitHub Release (e.g. v1.0.0)'
+        required: false
+        type: string
   push:
     branches:
       - main
@@ -62,6 +67,8 @@ jobs:
     name: Signed release artifacts (aab + apk)
     runs-on: ubuntu-latest
     needs: gate
+    permissions:
+      contents: write
     if: ${{ github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main' }}
     env:
       HAS_SECRETS: ${{ secrets.BCODE_UPLOAD_KEYSTORE_B64 != '' }}
@@ -260,6 +267,23 @@ jobs:
           name: kriya-release-apk
           path: build/app/outputs/flutter-apk/*-release.apk
           retention-days: 14
+
+      - name: Publish GitHub Release
+        if: ${{ env.HAS_SECRETS == 'true' && github.event_name == 'workflow_dispatch' && inputs.release_tag != '' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" build/app/outputs/flutter-apk/*-release.apk --clobber
+          else
+            gh release create "$TAG" \
+              build/app/outputs/flutter-apk/*-release.apk \
+              --target "$GITHUB_SHA" \
+              --title "Kriya $TAG" \
+              --generate-notes
+          fi
 
       - name: Upload unsigned debug APK
         if: ${{ env.HAS_SECRETS != 'true' }}
